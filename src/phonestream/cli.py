@@ -5,7 +5,7 @@ import sys
 
 from filelock import FileLock
 
-from .config import load
+from .config import STATE, load
 from .core.actions import Controls
 from .core.store import folder, new_id, save
 from .doctor import doctor
@@ -14,8 +14,15 @@ from .transport.daemon import root_for
 from .transport.device import Device
 
 
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        if "--json" in sys.argv:
+            raise ValueError("Invalid arguments. See --help")
+        super().error(message)
+
+
 def parser():
-    root = argparse.ArgumentParser()
+    root = Parser()
     sub = root.add_subparsers(dest="command", required=True)
 
     def add(name):
@@ -43,6 +50,8 @@ def parser():
     stop = add("interrupt")
     stop.add_argument("session_id")
     stop.add_argument("--goal")
+    add("sessions")
+    sub.add_parser("mcp", help="Start the stdio MCP server")
     return root
 
 
@@ -52,6 +61,14 @@ def execute(command, device=None, auto_confirm=False, **options):
         return doctor(config, device, options.get("fetch_server"))
     from .core.session import Session, interrupt
 
+    if command == "sessions":
+        active = []
+        for root in STATE.glob("ps_*"):
+            if (root / "running").is_file():
+                active.append({"session_id": root.name, "status": "running"})
+            elif (root / "session.json").is_file():
+                active.append({"session_id": root.name, "status": "paused"})
+        return dict(status="completed", sessions=active)
     if command == "interrupt":
         return interrupt(options["session_id"], options.get("goal"))
     previous = None
@@ -116,9 +133,7 @@ def execute(command, device=None, auto_confirm=False, **options):
             controls.ime.close()
 
 
-def main():
-    args = vars(parser().parse_args())
-    compact = args.pop("json")
+def invoke(**args):
     try:
         result = execute(**args)
     except KeyboardInterrupt:
@@ -130,5 +145,25 @@ def main():
             if isinstance(exc, (RuntimeError, ValueError))
             else type(exc).__name__,
         }
+    return result
+
+
+def main():
+    try:
+        args = vars(parser().parse_args())
+    except ValueError as exc:
+        print(json.dumps(dict(status="failed", summary=str(exc))))
+        return 1
+    if args["command"] == "mcp":
+        from .mcp_server import mcp
+
+        mcp.run(transport="stdio")
+        return 0
+    compact = args.pop("json")
+    result = invoke(**args)
     print(json.dumps(result, ensure_ascii=False, indent=None if compact else 2))
     return {"completed": 0, "paused_takeover": 2, "paused_confirm": 3}.get(result["status"], 1)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

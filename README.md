@@ -1,0 +1,176 @@
+# PhoneStream
+
+Local-first streaming Android control layer for AI agents (`phonestream` / `pstream`).
+本地优先的流式 Android 手机操控基座（主命令 `phonestream`，短别名 `pstream`）。
+
+- **License / 协议**: [GNU AGPL-3.0](LICENSE) + [Commercial Dual License](COMMERCIAL-LICENSE.md)
+- **Specs & Docs / 文档**: [Product & Architecture Spec](docs/SPEC.md) · [Architecture & Extension Guide](docs/ARCHITECTURE.md) · [Agent Skill](skills/phonestream/SKILL.md)
+
+---
+
+## Overview / 简介
+
+```mermaid
+flowchart LR
+    A[CLI / MCP] --> B[Session & EventBus]
+    B --> C[Deep link → OCR/tree → System One → fast/strong VLM]
+    C --> D{Safety policy}
+    D -->|Green or approved yellow| E[scrcpy / ADB]
+    D -->|Red or unapproved yellow| F[Pause & save]
+    E --> B
+    F -->|Human resume| B
+```
+
+PhoneStream exposes Android screen perception and low-latency input control through a structured CLI (`--json`) and a `stdio` MCP server, designed to sit cleanly beneath coding/task agents without modifying legacy `phone-agent` installations.
+
+PhoneStream 为上层 AI Agent 提供统一的 Android 感知与操控接口，支持原语快控（Primitive Mode）与多步目标执行（Goal Mode），默认本地优先、保护敏感 App 隐私，并在本机与现有投屏工具（如独立 `scrcpy` 会话）通过随机 `scid` 共存。
+
+### Key Capabilities / 核心能力
+
+- **Streaming Transport / 流式传输**: Managed loopback `scrcpy` daemon (`scrcpy-server` v3.3.4, independent random `scid`, audio off) with automatic fallback to `adb exec-out screencap -p`.
+- **Fast Perception / 本地感知**: Native Apple Vision OCR on macOS (`pyobjc-framework-Vision`), `RapidOCR` ONNX fallback on Linux/Windows, Android UI accessibility tree (`uiautomator`), and frame-diff idle detection.
+- **Layered Routing / 分层路由**:
+  - **Tier 0**: DeepLink / Android Intent (`router/deeplinks.toml`)
+  - **Tier 1**: Deterministic OCR / UI Tree fast path
+  - **Tier 1.5 (Optional)**: System One decision layer (`[decision]` in `config.toml`; runs after OCR and before VLM, automatically skipped when unconfigured)
+  - **Tier 2 / Tier 3**: Fast VLM → Strong VLM escalation on stalls (`autoglm`, `qwen_vl`, `generic_openai` with optional `som`)
+- **Safety & Privacy / 安全与隐私**:
+  - Three-level guardrail (`green` / `yellow` / `red`): red actions (payment, transfer, checkout, password, OTP, biometrics, sensitive permissions) always pause (`paused_takeover`, exit code `2`) and are never auto-approved.
+  - Sensitive apps (WeChat, Alipay, banking, password managers) default to `enforce_local` in `config.toml`.
+
+---
+
+## Installation / 安装
+
+Requires Python 3.11+ and Android platform-tools. Python 3.12 is the tested version. Enable USB debugging, authorize your computer, and enable ADBKeyboard for Chinese input. Use an OpenAI-compatible model endpoint for vision tasks.
+推荐 Python 3.12。手机需授权 ADB。中文输入需提前启用 ADBKeyboard。纯原语可在没有模型的情况下使用。
+
+```bash
+uv tool install -e .
+```
+
+Verify local environment and optionally download/cache `scrcpy-server`:
+
+```bash
+pstream doctor --json
+pstream doctor --fetch-server --json
+```
+
+---
+
+## CLI Reference / 命令速查
+
+Device commands support `--json`, `-d / --device <serial>`, and `--auto-confirm` (approves yellow actions only; never bypasses red actions).
+Exit codes / 退出码：`0` (`completed`), `1` (`failed` / `degraded`), `2` (`paused_takeover`), `3` (`paused_confirm`).
+
+### Primitives / 原语命令
+
+> **Coordinate & File Rules / 坐标与文件约定**:
+> - `frame` / `tap` / `swipe` coordinates are **current frame pixels** (`0 <= x < width`, `0 <= y < height`).
+> - `frame -o <path>` opens with exclusive create (`xb`) and **never overwrites an existing file** (`.png`, `.jpg`, `.jpeg`).
+
+```bash
+pstream doctor [--fetch-server] [--json]
+pstream frame [-o <path>] [--json]
+pstream ocr [--json]
+pstream tree [--json]
+pstream wait-idle [--json]
+pstream open-url <uri> [--json]
+pstream tap-text "<text>" [--auto-confirm] [--json]
+pstream tap <x> <y> [--auto-confirm] [--json]
+pstream swipe <x1> <y1> <x2> <y2> [--auto-confirm] [--json]
+pstream type "<text>" [--auto-confirm] [--json]
+```
+
+### Session, MCP & Benchmark Commands (Per Spec / 会话、MCP 与评测命令)
+
+运行中用 `pstream sessions --json` 查看会话 ID。红灯后在手机上手动处理，再执行 `resume`。黄灯需明确授权并加 `--auto-confirm`。恢复时会重新读屏。复合手势和需要先聚焦的输入也可能暂停。
+Use `sessions` to find the active ID. Resolve red actions on the phone. Pass `--auto-confirm` only for approved yellow actions. Screenshots and paused session context stay in `~/.local/state/phonestream/`. Treat them as sensitive local data.
+
+```bash
+# Goal Mode multi-step execution
+pstream run "<goal>" [--profile <name>] [--max-steps <n>] \
+  [--no-deeplink] [--allow-cloud-sensitive] [--auto-confirm] [--json]
+
+# Interrupt an active session (optionally replacing the goal)
+pstream interrupt <SESSION_ID> [--goal "<new_goal>"] [--json]
+
+# Resume a paused session after manual takeover or confirmation
+pstream resume <SESSION_ID> [--auto-confirm] [--json]
+
+# Inspect the benchmark plan (read-only plan view)
+pstream bench --json
+
+# Start the stdio MCP server
+pstream mcp
+```
+
+---
+
+## Configuration / 配置
+
+User overrides live at `~/.config/phonestream/config.toml` (defaults in `src/phonestream/config.toml`).
+Local `oMLX` port and API key are auto-discovered from `~/.omlx/settings.json` when `base_url = "auto"` and `api_key = "auto"`.
+
+```toml
+[general]
+default_profile = "local"
+transport = "auto"                # auto | scrcpy | adb
+enable_deeplink = true
+enable_fast_path_ocr = true
+image_short_edge = 540
+jpeg_quality = 80
+
+[privacy]
+sensitive_app_policy = "enforce_local"   # enforce_local | warn | off
+local_fallback_profile = "local"
+
+[decision]
+# Tier 1.5 optional System One decision layer (after OCR, before VLM).
+# Leave profile = "" to skip automatically.
+enabled = "auto"
+profile = ""                      # opt-in: laya | jev | decider | decider_flash
+timeout_ms = 350
+```
+
+Use the [bundled defaults](src/phonestream/config.toml) for model names and environment variable references. Select `laya` for Ollaya on loopback port 11435. For a compatible gateway, set its full endpoint and its own environment variable. Example for a separately configured gateway:
+
+```toml
+[decision_profiles.custom]
+base_url = "https://example.invalid/v1/decisions"
+api_key = "${SONGKEY_API_KEY}"
+model = "pplx-decider-flash-v1.3"
+is_local = false
+```
+
+要启用该示例，先换成网关实际地址，在环境里设置对应密钥，再将上面的 `[decision].profile` 设为 `"custom"`。默认不发送图像或候选文本到云端。敏感或未知前台受本地锁保护，`--allow-cloud-sensitive` 只作用于 VLM。识别可能漏字或误报，全屏关键词命中会保守暂停。
+Cloud decisions are opt-in. With the local lock active, sensitive contexts can use only a local decision backend, even with a VLM exception. OCR can miss text. Never rely solely on the keyword check to authorize consequential actions.
+
+### MCP
+
+```json
+{"mcpServers":{"phonestream":{"command":"pstream","args":["mcp"]}}}
+```
+
+See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider the trust boundary of any caller that receives OCR text or screenshot paths.
+
+---
+
+## Benchmark Plan / 真机评测基准表
+
+> No real-device benchmark numbers have been recorded yet. All three scenarios below are pending execution; no automatic migration or replacement of legacy `phone-agent` is performed.
+> 以下三个真机评测场景均尚未执行，结果统一标注为「待测」，不会自动替换本机旧版工具。
+
+| Scenario / 场景 | Baseline (`phone-agent`) | `PhoneStream` | Speedup / Status |
+| :--- | :--- | :--- | :--- |
+| 1. System Settings (Bluetooth) / 系统设置蓝牙 | 待测 (Pending) | 待测 (Pending) | 待测 (Pending) |
+| 2. WeChat Chinese Search / 微信中文搜索 | 待测 (Pending) | 待测 (Pending) | 待测 (Pending) |
+| 3. E-commerce Search & Price Check / 电商搜词看价 | 待测 (Pending) | 待测 (Pending) | 待测 (Pending) |
+
+---
+
+## Documentation / 更多文档
+
+- [docs/SPEC.md](docs/SPEC.md) — Product specification, privacy policy, and milestones.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module architecture, Tier 0–3 routing (including Tier 1.5), model adapters, and V2 extension points.
+- [skills/phonestream/SKILL.md](skills/phonestream/SKILL.md) — Concise skill contract for AI agents invoking `pstream` or MCP.
