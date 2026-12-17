@@ -1,0 +1,330 @@
+"""Interruptible goal execution. Coordinates never survive a screen change."""
+
+import asyncio
+import json
+import re
+import subprocess
+import time
+from contextlib import suppress
+
+import httpx
+
+from phonestream.models import client, decision
+from phonestream.perception import ocr
+from phonestream.router.policy import Privacy, Router
+from phonestream.router.registry import DeepLinkRegistry
+
+from .events import ControlEvent, EventBus
+from .guard import classify
+from .state import StateFingerprinter, TrajectoryHook
+from .store import folder, save, snapshot
+
+
+class Replan(Exception):
+    pass
+
+
+def interrupt(sid, goal=None):
+    path = folder(sid)
+    if not (path / "running").exists():
+        raise ValueError("Session is not running")
+    save(path / "interrupt.json", {"goal": goal})
+    return {"status": "completed", "session_id": sid, "summary": "Interrupt queued"}
+
+
+class Session:
+    def __init__(self, sid, controls, config, options, bus=None, encoder=None, previous=None):
+        self.sid = sid
+        self.path = folder(sid)
+        self.controls = controls
+        self.device = controls.device
+        self.config = config
+        self.general = config["general"]
+        self.options = options
+        self.goal = options["goal"]
+        self.bus = bus or EventBus()
+        self.encoder = encoder or StateFingerprinter()
+        self.router = Router()
+        self.registry = DeepLinkRegistry()
+        self.privacy = Privacy(
+            config, options.get("profile"), options.get("allow_cloud_sensitive", False)
+        )
+        self.hook = (
+            TrajectoryHook(self.path / "trajectory.jsonl") if self.general["trajectory"] else None
+        )
+        self.history = []
+        self.counts = dict.fromkeys(
+            ["deeplink", "ocr_fast", "decision_fast", "vlm_fast", "vlm_strong"], 0
+        )
+        self.first = True
+        self.resolved = False
+        self.elapsed = 0
+        self.timings = []
+        self.image = None
+        self.pending = None
+        if previous:
+            self.history = previous["history"]
+            self.counts.update(previous["counts"])
+            self.first = False
+            self.privacy.sensitive = previous["sensitive"]
+            self.elapsed = previous["elapsed"]
+            self.timings = previous["timings"]
+            self.pending = previous.get("pending")
+            if previous["status"] == "paused_takeover":
+                self.resolved = True
+                self.history.append({"kind": "manual_takeover_resolved"})
+
+    def control(self):
+        request = self.path / "interrupt.json"
+        if request.exists():
+            goal = json.loads(request.read_text("utf8"))["goal"]
+            request.unlink()
+            self.bus.submit(ControlEvent("StepOverride" if goal else "UserInterrupt", goal or ""))
+        while not self.bus.controls.empty():
+            event = self.bus.controls.get_nowait()
+            if event.kind == "UserInterrupt":
+                raise InterruptedError
+            if event.kind == "StepOverride":
+                self.goal = self.options["goal"] = event.text
+                self.first = True
+                self.resolved = False
+                self.history = []
+                self.pending = None
+                self.router = Router()
+                raise Replan
+            if event.kind == "TakeoverResolved":
+                self.resolved = True
+            if event.kind == "GoalSubmitted":
+                self.goal = event.text
+
+    async def interruptible(self, coro):
+        task = asyncio.create_task(coro)
+        try:
+            while not task.done():
+                await asyncio.wait([task], timeout=0.05)
+                self.control()
+            return task.result()
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await task
+
+    async def observe(self):
+        package = await asyncio.to_thread(self.device.focus)
+        image = await asyncio.to_thread(self.device.frame)
+        self.privacy.observe(package, self.goal)
+        self.image = image
+        self.bus.publish("FrameUpdated", frame=image)
+        items = await asyncio.to_thread(ocr.read, image)
+        current = await asyncio.to_thread(self.device.focus)
+        self.privacy.observe(current)
+        if current != package:
+            raise Replan
+        return package, image, items, self.encoder.encode(image, items)
+
+    async def plan(self, package, image, items):
+        if self.first and self.general["enable_deeplink"] and not self.options.get("no_deeplink"):
+            action = self.registry.resolve(self.goal)
+            if action:
+                return "deeplink", action
+        if self.general["enable_fast_path_ocr"]:
+            match = re.fullmatch(
+                r'(?:点击|点按|tap(?:-text)?)\s*[(（"“]*([^"”）)]+)[)"”）]*', self.goal, re.I
+            )
+            if match and self.first:
+                try:
+                    return "ocr_fast", await asyncio.to_thread(
+                        self.controls.target, match[1].strip(), image, items
+                    )
+                except ValueError:
+                    pass
+            if self.goal in ("读取文字", "读取屏幕文字", "read screen"):
+                nodes = await asyncio.to_thread(self.controls.tree, image, 0.15)
+                return "ocr_fast", {
+                    "kind": "finish",
+                    "text": "\n".join(i["text"] for i in nodes or items),
+                }
+        profile = self.privacy.select()
+        tier = self.router.tier(profile)
+        if tier == "vlm_fast" and self.config["decision"].get("profile"):
+            candidates = items
+            if not candidates and self.config["decision"].get("profile"):
+                candidates = await asyncio.to_thread(self.controls.tree, image, 0.15)
+            action = await self.interruptible(
+                decision.decide(
+                    self.config, self.privacy, self.goal, package, self.history, candidates, image
+                )
+            )
+            if action:
+                return "decision_fast", action
+        action = await self.interruptible(
+            client.predict(profile, tier, self.goal, self.history, image, items, self.general)
+        )
+        if action["kind"] == "launch":
+            action = self.registry.resolve(action["text"])
+            if not action:
+                raise ValueError("App missing from deeplinks.toml")
+        return tier, action
+
+    def finish(self, status, summary, data=None):
+        elapsed = self.elapsed + round((time.monotonic() - self.started) * 1000)
+        shots = [snapshot(self.sid, self.image)] if self.image else []
+        paused = status.startswith("paused")
+        if paused:
+            self.bus.publish("GuardrailTriggered", status=status)
+            save(
+                self.path / "session.json",
+                dict(
+                    device=self.device.adb.serial,
+                    options=self.options,
+                    status=status,
+                    history=self.history,
+                    counts=self.counts,
+                    sensitive=self.privacy.sensitive,
+                    elapsed=elapsed,
+                    timings=self.timings,
+                    pending=self.pending,
+                ),
+            )
+        self.bus.publish("SessionFinished", status=status)
+        return dict(
+            session_id=self.sid,
+            status=status,
+            summary=summary,
+            extracted_data=data or {},
+            steps=sum(self.counts.values()),
+            elapsed_ms=elapsed,
+            route_breakdown=self.counts,
+            screenshots=shots,
+            takeover_reason=summary if paused else None,
+            warnings=sorted(self.privacy.warnings),
+            step_timings=self.timings,
+        )
+
+    async def step(self):
+        start = time.monotonic()
+        self.control()
+        package, image, items, before = await self.observe()
+        self.control()
+        if classify({"kind": "observe"}, items, "" if self.resolved else self.goal) == "red":
+            self.pending = None
+            return self.finish("paused_takeover", "Sensitive goal or screen")
+        if self.pending:
+            if (
+                self.pending["package"] != package
+                or self.pending["items"] != items
+                or self.pending["size"] != list(image.size)
+            ):
+                self.pending = None
+                self.options["auto_confirm"] = False
+                raise Replan
+            route, action = self.pending["route"], self.pending["action"]
+            self.pending = None
+        else:
+            route, action = await self.plan(package, image, items)
+        self.control()
+        self.bus.publish("ActionPlanned", route=route, kind_name=action["kind"])
+        self.counts[route] += 1
+        if action["kind"] == "takeover":
+            return self.finish("paused_takeover", "Model requested manual takeover")
+        if action["kind"] == "finish" and not action.get("uncertain"):
+            self.timings.append(dict(route=route, ms=round((time.monotonic() - start) * 1000)))
+            data = action.get("data", {})
+            return self.finish(
+                "failed" if data.get("status") in {"failed", "failure"} else "completed",
+                action.get("text", ""),
+                data,
+            )
+        if action.get("uncertain"):
+            action = {"kind": "wait", "uncertain": True}
+        if route.startswith("vlm") or route == "decision_fast":
+            current, fresh, labels, state = await self.observe()
+            if classify({"kind": "observe"}, labels) == "red":
+                return self.finish("paused_takeover", "Sensitive screen changed during planning")
+            target_changed = action.get("kind") == "tap" and [
+                i["bounds"] for i in items if i["text"] == action.get("label")
+            ] != [i["bounds"] for i in labels if i["text"] == action.get("label")]
+            if (
+                current != package
+                or fresh.size != image.size
+                or before.progressed(state)
+                or target_changed
+                or (before.phash ^ state.phash).bit_count() > 12
+            ):
+                raise Replan
+            image, items = fresh, labels
+        self.control()
+        if action.get("data", {}).get("gesture") or (
+            action["kind"] == "type" and action.get("points")
+        ):
+            return self.finish("paused_takeover", "Compound gesture requires manual execution")
+        status = self.controls.apply(
+            action, image, items, self.goal, self.options.get("auto_confirm", False)
+        )
+        if status == "paused_confirm":
+            self.pending = dict(
+                package=package, items=items, action=action, route=route, size=list(image.size)
+            )
+            return self.finish(status, "Yellow action requires confirmation")
+        if status == "paused_takeover":
+            return self.finish(status, "Sensitive action blocked")
+        self.bus.publish("ActionExecuted", action=action["kind"])
+        self.first = False
+        self.history.append(action)
+        _, idle = await asyncio.to_thread(
+            self.controls.watcher.wait, self.device, image, self.controls.timeout
+        )
+        if idle:
+            self.bus.publish("IdleDetected")
+        self.control()
+        _, _, next_items, after = await self.observe()
+        if classify({"kind": "observe"}, next_items) == "red":
+            return self.finish("paused_takeover", "Sensitive screen after action")
+        self.router.update(before, action, after)
+        self.timings.append(dict(route=route, ms=round((time.monotonic() - start) * 1000)))
+        if self.hook:
+            self.hook.record(
+                before,
+                action,
+                after,
+                "progress" if before.progressed(after) else "stalled",
+                sensitive=self.privacy.sensitive,
+            )
+        if route == "ocr_fast":
+            return self.finish("completed", "Text target tapped")
+        return None
+
+    async def run(self):
+        self.started = time.monotonic()
+        marker = self.path / "running"
+        marker.touch()
+        self.bus.submit(
+            ControlEvent("TakeoverResolved" if self.resolved else "GoalSubmitted", self.goal)
+        )
+        try:
+            for _ in range(self.options.get("max_steps", 20)):
+                try:
+                    result = await self.step()
+                    if result:
+                        return result
+                except Replan:
+                    continue
+            return self.finish("max_steps", "Step limit reached")
+        except InterruptedError:
+            return self.finish("failed", "Interrupted by user")
+        except (
+            RuntimeError,
+            ValueError,
+            OSError,
+            KeyError,
+            IndexError,
+            httpx.HTTPError,
+            subprocess.SubprocessError,
+        ) as exc:
+            return self.finish(
+                "failed", str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
+            )
+        finally:
+            marker.unlink(missing_ok=True)
+            (self.path / "interrupt.json").unlink(missing_ok=True)

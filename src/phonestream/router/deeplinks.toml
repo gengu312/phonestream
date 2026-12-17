@@ -1,0 +1,34 @@
+["蓝牙"]
+intent = "android.settings.BLUETOOTH_SETTINGS"
+aliases = ["蓝牙设置", "系统设置蓝牙", "设置中的蓝牙", "Bluetooth"]
+
+["设置"]
+intent = "android.settings.SETTINGS"
+aliases = ["系统设置", "Settings"]
+
+["京东"]
+package = "com.jingdong.app.mall"
+search = "https://so.m.jd.com/ware/search.action?keyword={query}"
+aliases = ["JD"]
+
+["淘宝"]
+package = "com.taobao.taobao"
+search = "https://s.taobao.com/search?q={query}"
+aliases = ["Taobao"]
+
+["拼多多"]
+package = "com.xunmeng.pinduoduo"
+search = "https://mobile.yangkeduo.com/search_result.html?search_key={query}"
+
+["微信"]
+package = "com.tencent.mm"
+aliases = ["WeChat"]
+
+["高德"]
+package = "com.autonavi.minimap"
+aliases = ["高德地图"]
+search = "androidamap://poi?sourceApplication=phonestream&keywords={query}"
+
+["美团"]
+package = "com.sankuai.meituan"
+search = "imeituan://www.meituan.com/search?q={query}"

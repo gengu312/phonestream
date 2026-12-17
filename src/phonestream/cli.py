@@ -1,5 +1,7 @@
 import argparse
+import asyncio
 import json
+import sys
 
 from filelock import FileLock
 
@@ -31,6 +33,16 @@ def parser():
         add(name).add_argument("text")
     for name, count in (("tap", 2), ("swipe", 4)):
         add(name).add_argument("points", nargs=count, type=int)
+    run = add("run")
+    run.add_argument("goal")
+    run.add_argument("--profile")
+    run.add_argument("--max-steps", type=int, default=20)
+    run.add_argument("--allow-cloud-sensitive", action="store_true")
+    run.add_argument("--no-deeplink", action="store_true")
+    add("resume").add_argument("session_id")
+    stop = add("interrupt")
+    stop.add_argument("session_id")
+    stop.add_argument("--goal")
     return root
 
 
@@ -38,21 +50,66 @@ def execute(command, device=None, auto_confirm=False, **options):
     config = load()
     if command == "doctor":
         return doctor(config, device, options.get("fetch_server"))
-    adb = Adb(device)
+    from .core.session import Session, interrupt
+
+    if command == "interrupt":
+        return interrupt(options["session_id"], options.get("goal"))
+    previous = None
     sid = new_id()
+    if command == "resume":
+        sid = options["session_id"]
+        path = folder(sid) / "session.json"
+        previous = json.loads(path.read_text("utf8"))
+        if device and device != previous["device"]:
+            raise ValueError("Cannot resume on another device")
+        device = previous["device"]
+        if previous["status"] == "paused_confirm" and not auto_confirm:
+            return dict(
+                session_id=sid,
+                status="paused_confirm",
+                summary="Use --auto-confirm to authorize yellow actions",
+            )
+    adb = Adb(device)
     with FileLock(str(root_for(adb.serial) / "control.lock"), timeout=0):
+        if previous:
+            if json.loads(path.read_text("utf8")) != previous:
+                raise RuntimeError("Session changed")
+            if "primitive" in previous and previous["status"] == "paused_takeover":
+                path.unlink()
+                return dict(
+                    session_id=sid,
+                    status="completed",
+                    summary="Manual takeover acknowledged. No action replayed.",
+                )
         controls = Controls(Device(adb, config["general"]["transport"]), config)
         try:
-            action = {"kind": command, **options}
-            result = controls.primitive(sid, action, auto_confirm)
+            if command == "run" or (previous and "primitive" not in previous):
+                if previous:
+                    options = previous["options"]
+                if not options["goal"].strip() or options.get("max_steps", 20) < 1:
+                    raise ValueError("Goal and positive step budget required")
+                options["auto_confirm"] = auto_confirm
+                session = Session(sid, controls, config, options, previous=previous)
+                if previous:
+                    path.unlink()
+                if sys.stderr.isatty():
+                    print(f"Session {sid}", file=sys.stderr, flush=True)
+                return asyncio.run(session.run())
+            action = previous["primitive"] if previous else {"kind": command, **options}
+            if previous:
+                path.unlink()
+            result = controls.primitive(
+                sid, action, auto_confirm, previous.get("digest") if previous else None
+            )
             if result["status"].startswith("paused"):
                 save(
                     folder(sid) / "session.json",
-                    {
-                        "device": adb.serial,
-                        "status": result["status"],
-                        "primitive": action if result["status"] == "paused_confirm" else None,
-                    },
+                    dict(
+                        device=adb.serial,
+                        status=result["status"],
+                        primitive=action if result["status"] == "paused_confirm" else None,
+                        digest=result.pop("digest", None),
+                    ),
                 )
             return result
         finally:

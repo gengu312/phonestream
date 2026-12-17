@@ -138,6 +138,15 @@ def make_scrcpy_h264_stream(size=(64, 64), color=(220, 30, 30)):
         extra = bytes(enc.extradata)
         stream.extend(struct.pack(">QI", 1 << 63, len(extra)))
         stream.extend(extra)
+    else:
+        # Split Annex-B SPS/PPS from IDR slice so the config-packet branch (flags >> 63) runs
+        first = raw_packets[0]
+        idr = first.find(b"\x00\x00\x01\x65")
+        if idr > 0:
+            split = idr - 1 if first[idr - 1 : idr] == b"\x00" else idr
+            stream.extend(struct.pack(">QI", 1 << 63, split))
+            stream.extend(first[:split])
+            raw_packets[0] = first[split:]
 
     for payload in raw_packets:
         stream.extend(struct.pack(">QI", 0, len(payload)))

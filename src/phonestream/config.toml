@@ -37,3 +37,37 @@ api_key = "${MAGPIE_API_KEY}"
 adapter = "generic_openai"
 som = false
 is_local = false
+
+[decision]
+enabled = "auto"
+profile = "" # opt in: laya, jev, decider or decider_flash
+local_fallback_profile = ""
+timeout_ms = 350
+red_threshold = 0.70
+done_threshold = 0.90
+choice_threshold = 0.85
+
+[decision_profiles.laya]
+base_url = "http://127.0.0.1:11435/v1/systemone"
+model = "laya"
+is_local = true
+
+[decision_profiles.jev]
+base_url = "https://api.typesafe.ai/v1/systemone"
+model = "jev-latest"
+api_key = "${TYPESAFE_API_KEY}"
+is_local = false
+
+[decision_profiles.decider]
+base_url = "https://api.perplexity.ai/v1/decisions"
+model = "pplx-decider-v1.3"
+api_key = "${PERPLEXITY_API_KEY}"
+images = false
+is_local = false
+
+[decision_profiles.decider_flash]
+base_url = "https://api.perplexity.ai/v1/decisions"
+model = "pplx-decider-flash-v1.3"
+api_key = "${PERPLEXITY_API_KEY}"
+images = false
+is_local = false

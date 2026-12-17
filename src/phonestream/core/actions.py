@@ -1,3 +1,4 @@
+import hashlib
 import re
 from urllib.parse import urlsplit
 
@@ -104,7 +105,7 @@ class Controls:
         self.inject(action, image)
         return "completed"
 
-    def primitive(self, sid, action, confirm=False):
+    def primitive(self, sid, action, confirm=False, expected=None):
         image = self.device.frame()
         kind = action["kind"]
         result = {
@@ -124,10 +125,14 @@ class Controls:
             if kind == "ocr":
                 result["items"] = items
             else:
-                if kind == "tap-text":
+                if kind == "tap-text" and classify(action, items) != "red":
                     action = self.target(action["text"], image, items)
+                digest = hashlib.sha256(image.tobytes()).hexdigest()
+                if expected and digest != expected:
+                    confirm = False
                 result["status"] = self.apply(action, image, items, "", confirm)
                 if result["status"] != "completed":
+                    result["digest"] = digest
                     result["screenshots"] = [snapshot(sid, image)]
                     result["takeover_reason"] = (
                         "Manual action required"

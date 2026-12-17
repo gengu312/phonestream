@@ -28,10 +28,11 @@ def load(path=None):
     path = path or CONFIG / "config.toml"
     if path.is_file():
         overrides = tomllib.loads(path.read_text("utf8"))
-        for section in ("general", "privacy"):
+        for section in ("general", "privacy", "decision"):
             config[section].update(overrides.get(section, {}))
-        for name, values in overrides.get("profiles", {}).items():
-            config["profiles"].setdefault(name, {}).update(values)
+        for group in ("profiles", "decision_profiles"):
+            for name, values in overrides.get(group, {}).items():
+                config[group].setdefault(name, {}).update(values)
     try:
         settings = json.loads((Path.home() / ".omlx/settings.json").read_text("utf8"))
         port = int(settings.get("server", {}).get("port", 8000))
@@ -39,7 +40,7 @@ def load(path=None):
     except (OSError, ValueError, AttributeError, TypeError):
         port, key = 8000, ""
     omlx = f"http://127.0.0.1:{port}/v1"
-    for profile in config["profiles"].values():
+    for profile in [*config["profiles"].values(), *config["decision_profiles"].values()]:
         if profile["base_url"] == "auto":
             profile["base_url"] = omlx
         url = urlsplit(profile["base_url"])
@@ -66,4 +67,4 @@ def load(path=None):
 
 
 def headers(profile):
-    return {"Authorization": "Bearer " + profile["api_key"]} if profile["api_key"] else {}
+    return {"Authorization": "Bearer " + profile["api_key"]} if profile.get("api_key") else {}

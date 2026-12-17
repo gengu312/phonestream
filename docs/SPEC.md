@@ -1,6 +1,6 @@
-# PhoneStream — 产品与架构规范文档（Spec v1.0）
+# PhoneStream — 产品与架构规范文档（Spec v1.1）
 
-> **状态**：已审定基线（Approved Spec v1.0 · 2026-12-17）
+> **状态**：已审定基线（Approved Spec v1.1 · 2026-12-17）
 > **仓库路径**：`/Users/gzh/WorkSpace/OtherProject/phonestream`
 > **本机保护约束**：在 M4 真机 Benchmark 全绿并获用户确认切换前，**严禁修改或破坏本机旧版 `~/.local/bin/phone-agent` 与 `~/.local/share/open-autoglm`**。
 
@@ -30,7 +30,7 @@
 | **Q4** | 本地/云端与隐私策略 | 默认 **Local-First（本地优先）** + 默认敏感 App（微信/支付宝/银行/密码管理器）保护提示与本地锁定；**用户可在 `config.toml` 中自由修改默认 Profile 及敏感 App 策略**（亦支持 CLI 显式 `--allow-cloud-sensitive`）。 |
 | **Q5** | V1 产品形态 | V1 交付 **CLI + 常驻 `scrcpy` Daemon + `config.toml` + `SKILL.md` + 轻量 `MCP Server`**；**V1 不做 Web UI**（轻量 Web 配置与实时画面回放面板放 V2）。 |
 | **Q6** | 传输与共存兼容 | **独立自持 + 共存零冲突**：无外部投屏时独立管理自身低负载 `scrcpy-server` 帧流与触控通道；存在 T3 侧边 60fps 投屏或其他外部 Agent 投屏时使用独立 `scid` 和谐共存、绝不杀对方会话；遇编码器上限或特殊机型自动无缝降级到 `adb exec-out` 内存流。 |
-| **Q7** | 四级路由与模型适配 | **DeepLink 速达 → 无障碍树/30ms 本地 OCR 快路径 → `fast` VLM → `strong` VLM**；连续 2 步无画面进展自动由 `fast` 升级到 `strong`（遵守 Q4 隐私锁）；V1 内置 `autoglm`、`qwen-vl / mai-ui`、`generic-openai`（含可选 `som` 标框兜底开关）三套协议适配器。 |
+| **Q7** | 四级路由与模型适配 | **DeepLink 速达 → 无障碍树/30ms 本地 OCR 快路径 → 可选 System One 决策 → `fast` VLM → `strong` VLM**；连续 2 步无画面进展自动由 `fast` 升级到 `strong`（遵守 Q4 隐私锁）；V1 内置 `autoglm`、`qwen-vl / mai-ui`、`generic-openai`（含可选 `som` 标框兜底开关）三套协议适配器。 |
 | **Q8** | 上层技能调用契约 | 同时提供 **高层目标模式（Goal Mode：`run`）** 与 **原语快控模式（Primitive Mode：`open-url / tap-text / ocr / tree / frame / type / wait-idle`）**，CLI 与 MCP 一一对齐，全命令支持 `--json` 结构化输出。 |
 | **Q9** | 安全护栏与人机接管 | **绿/黄/红三级动作分级**：红灯动作（支付/转账/下单/密码/验证码/生物识别/高危授权）**永不自动放行**，立即冻结存图并返回 `PAUSED_TAKEOVER`，支持人工在手机处理完后通过 `pstream resume <session_id>` 无缝续跑。 |
 | **Q10** | 协议与切换门槛 | 采用 **AGPL-3.0 + 商业双协议**；内置真机评测套件 `pstream bench`（系统设置、微信中文搜索、电商搜词看价），须实测达到 **单步提速 ≥ 3–5×、端到端耗时降 ≥ 60%、成功率 ≥ 旧版** 才替换本机旧版 `phone-agent`。 |
@@ -59,6 +59,7 @@ flowchart TD
     subgraph Tiers["四级执行与决策引擎 (Execution Tiers)"]
         T0["Tier 0: DeepLink / Intent 速达 (0.2s)"]
         T1["Tier 1: Fast Path — XML 控件树 + 30ms 本地 OCR"]
+        D["Tier 1.5: System One Decision • optional"]
         T2["Tier 2: Fast VLM (MAI-UI-2B / GELab-4B / AutoGLM-4bit / Flash)"]
         T3["Tier 3: Strong VLM Escalation (AutoGLM-9B / Cloud Flagship)"]
     end
@@ -77,8 +78,8 @@ flowchart TD
     CLI & MCP & SKILL & VOICE --> BUS
     BUS --> GUARD
     GUARD --> ROUTER
-    ROUTER --> T0 & T1 & T2 & T3
-    T0 & T1 & T2 & T3 --> DAEMON & FALLBACK
+    ROUTER --> T0 & T1 & D & T2 & T3
+    T0 & T1 & D & T2 & T3 --> DAEMON & FALLBACK
     DAEMON --> DIFF
     DAEMON & FALLBACK & IME --> ANDROID
 ```
@@ -100,6 +101,8 @@ flowchart TD
 3. **四级自适应路由器与模型适配层（`router/` & `models/`）**
    - **Tier 0（DeepLink Registry）**：内置可扩展 TOML 协议表（京东、淘宝、拼多多、微信、高德、美团、系统设置等常见入口与搜索模板），命中即 0.2s 直达目标页；支持 `--no-deeplink` 禁用。
    - **Tier 1（Deterministic Fast Path）**：原语调用及明确文字动作（`tap-text("加入购物车")`、读原生文本）直接走 XML / 30ms 本地 OCR，0 VLM 耗时、0 Token。
+   - **Tier 1.5（System One，可选）**：Tier 1 未确定下一步时，用一次 POST /v1/decisions 或 /v1/systemone 发送 model、state、questions。state 含目标、包名、历史摘要及最多 252 个候选，保留 need_vision / scroll_down / back 三项，合计不超过 255 项。一次询问 safety_red、goal_done（noul）与 next_element（choice）。按顺序处理，红灯概率 ≥ 0.70 与本地规则取并集，完成概率 ≥ 0.90 可收敛，置信度 ≥ 0.85 的有效选择仍须经动作护栏。其余、超时或缺配置回落 VLM。支持 score 和 locate，Perplexity 的 locate 仅用纯文本 state，图像另由 images 开关控制。
+     - enforce_local 下敏感或未知前台只选本地决策服务或跳过，VLM 的云端例外不延伸到决策层。可选 Laya / Ollaya、OpenJev、TypeSafe Jev、Perplexity Decider v1.3 或兼容网关。默认不发起决策请求。协议参考 [Ollaya](https://github.com/ollaya-dev/ollaya/blob/main/site/docs/api.md) 和 [Perplexity](https://docs.perplexity.ai/docs/decisions/decisions)。
    - **Tier 2 / Tier 3（Fast → Strong VLM Escalation）**：
      - 默认使用当前 Profile 的 `fast` 模型；
      - 若连续 **2 步** 画面无实质变化、动作重复或模型自报不确定，自动升级至 `strong` 模型（升级前强制经过 Q4 隐私策略检查）。
@@ -175,6 +178,40 @@ api_key = "${MAGPIE_API_KEY}"
 adapter = "generic_openai"
 som = false                                         # 原生坐标优先；非专训模型可按需设 true
 is_local = false
+
+[decision]
+enabled = "auto"
+profile = "" # opt in: laya, jev, decider or decider_flash
+local_fallback_profile = ""
+timeout_ms = 350
+red_threshold = 0.70
+done_threshold = 0.90
+choice_threshold = 0.85
+
+[decision_profiles.laya]
+base_url = "http://127.0.0.1:11435/v1/systemone"
+model = "laya"
+is_local = true
+
+[decision_profiles.jev]
+base_url = "https://api.typesafe.ai/v1/systemone"
+model = "jev-latest"
+api_key = "${TYPESAFE_API_KEY}"
+is_local = false
+
+[decision_profiles.decider]
+base_url = "https://api.perplexity.ai/v1/decisions"
+model = "pplx-decider-v1.3"
+api_key = "${PERPLEXITY_API_KEY}"
+images = false
+is_local = false
+
+[decision_profiles.decider_flash]
+base_url = "https://api.perplexity.ai/v1/decisions"
+model = "pplx-decider-flash-v1.3"
+api_key = "${PERPLEXITY_API_KEY}"
+images = false
+is_local = false
 ```
 
 ---
@@ -196,14 +233,14 @@ pstream resume <session_id> --json
 
 ```json
 {
-  "session_id": "ps_20261217_a1b2c3",
+  "session_id": "ps_20261217_a1b2c3d4e5f6",
   "status": "completed | paused_takeover | paused_confirm | failed | max_steps",
   "summary": "已将美的 JKC3078 京东自营官方旗舰店款加入购物车，页面券后到手价 219 元。",
   "extracted_data": { "price": "219", "shop": "美的京东自营官方旗舰店" },
   "steps": 5,
   "elapsed_ms": 9420,
-  "route_breakdown": { "deeplink": 1, "ocr_fast": 2, "vlm_fast": 2, "vlm_strong": 0 },
-  "screenshots": ["/tmp/phonestream/ps_20261217_a1b2c3_final.jpg"],
+  "route_breakdown": { "deeplink": 1, "ocr_fast": 2, "decision_fast": 0, "vlm_fast": 2, "vlm_strong": 0 },
+  "screenshots": ["/tmp/phonestream/ps_20261217_a1b2c3d4e5f6_final.jpg"],
   "takeover_reason": null
 }
 ```
@@ -284,7 +321,7 @@ phonestream/
 
 - **M0 — 仓库脚手架与基础配置**：建仓、AGPL-3.0 协议、可安装 `pyproject.toml`、`config.toml` + `oMLX`/Magpie 自动发现、`pstream doctor` 体检全绿。
 - **M1 — 极速传输与感知底座**：`ScrcpyTransport`（独立自持 + 与 T3 共存验证）+ `AdbFastTransport` 降级 + `FrameDiffWatcher` + 会话级 `ADBKeyboard` + Apple Vision 30ms OCR + `UiTreeReader` + Primitive Mode 全原语跑通。
-- **M2 — 四级路由、多模型适配与安全护栏**：`DeepLinkRegistry` + 4-Tier Router（`fast → strong` 升级）+ `autoglm`/`qwen_vl`/`generic_openai` 适配器 + Q4 隐私锁 + Q9 绿/黄/红护栏与 `resume` 续跑。
+- **M2 — 四级路由、可选 Tier 1.5 System One、多模型适配与安全护栏**：`DeepLinkRegistry` + 4-Tier Router（`fast → strong` 升级）+ `autoglm`/`qwen_vl`/`generic_openai` 适配器 + Q4 隐私锁 + Q9 绿/黄/红护栏与 `resume` 续跑。
 - **M3 — 生态封装**：薄层 `pstream mcp`、标准 `SKILL.md`、完整单元与集成测试。
 - **M4 — 真机 Benchmark 终验（`pstream bench`）**：在小米真机同条件对比旧版 `phone-agent` 跑完 3 个固定场景（① 系统设置蓝牙、② 微信中文搜索、③ 电商搜商品看价），必须全部达成：
   - 单步视觉耗时提速 **≥ 3–5×**（从 ~12s 降至 ≤ 2.5–3.5s）；
