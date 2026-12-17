@@ -26,3 +26,4 @@ htmlcov/
 *.jpg
 *.jpeg
 !docs/assets/**
+.gemini-task/

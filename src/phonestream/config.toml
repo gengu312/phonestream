@@ -1,0 +1,39 @@
+[general]
+default_profile = "local"
+transport = "auto"
+coexist_external_scrcpy = true
+enable_deeplink = true
+enable_fast_path_ocr = true
+image_short_edge = 540
+jpeg_quality = 80
+idle_timeout = 2.5
+trajectory = false
+
+[privacy]
+sensitive_app_policy = "enforce_local"
+sensitive_packages = [
+  "com.tencent.mm", "com.eg.android.AlipayGphone", "com.unionpay*",
+  "com.chinamworld.*", "com.icbc.*", "com.cmbchina.*", "com.bankcomm.*",
+  "com.chinamobilebank*", "com.boc.*", "com.android.bankabc*", "*bank*",
+  "com.bitwarden.*", "com.x8bit.bitwarden", "com.agilebits.*",
+  "*password*", "*keepass*", "com.dashlane", "com.lastpass.lpandroid"
+]
+local_fallback_profile = "local"
+
+[profiles.local]
+fast_model = "AutoGLM-Phone-9B-Multilingual-6bit"
+strong_model = "AutoGLM-Phone-9B-Multilingual-6bit"
+base_url = "auto"
+api_key = "auto"
+adapter = "autoglm"
+is_local = true
+escalate_after_stalls = 2
+
+[profiles.magpie_gemini]
+fast_model = "gemini-2.5-flash"
+strong_model = "gemini-2.5-pro"
+base_url = "http://127.0.0.1:3425/v1"
+api_key = "${MAGPIE_API_KEY}"
+adapter = "generic_openai"
+som = false
+is_local = false
