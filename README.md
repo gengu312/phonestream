@@ -169,6 +169,12 @@ See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider th
 
 ---
 
+### Matched trials / 配对测试
+
+`pstream bench --json` lists the plan without operating a phone. From an interactive terminal, `pstream bench --live --json` prompts for each matched starting page and result. Use `--scenario bluetooth`, `wechat` or `shopping` for one pair. Keep T3 visible. No result authorizes switching tools.
+
+在交互终端运行 `pstream bench --live --json`。按提示为两个引擎准备相同起点并核对模型回答。评测固定使用本机 oMLX，关闭云端决策和轨迹记录。两个引擎都只允许场景内的限定动作，遇到风险或无法确定目标时停止。报告写入本地会话目录。详见[验收记录与计时口径](docs/BENCHMARK.md)。
+
 ## Documentation / 更多文档
 
 - [docs/SPEC.md](docs/SPEC.md) — Product specification, privacy policy, and milestones.

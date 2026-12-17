@@ -50,6 +50,9 @@ def parser():
     stop = add("interrupt")
     stop.add_argument("session_id")
     stop.add_argument("--goal")
+    bench = add("bench")
+    bench.add_argument("--live", action="store_true")
+    bench.add_argument("--scenario", choices=["bluetooth", "wechat", "shopping"])
     add("sessions")
     sub.add_parser("mcp", help="Start the stdio MCP server")
     return root
@@ -57,6 +60,10 @@ def parser():
 
 def execute(command, device=None, auto_confirm=False, **options):
     config = load()
+    if command == "bench":
+        from .bench.runner import run
+
+        return run(config, device, **options)
     if command == "doctor":
         return doctor(config, device, options.get("fetch_server"))
     from .core.session import Session, interrupt
