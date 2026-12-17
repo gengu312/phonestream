@@ -1,6 +1,7 @@
+import pytest
+
 from phonestream.config import load, local
 from phonestream.transport import server
-import pytest
 
 
 def test_discovery(tmp_path, monkeypatch):
