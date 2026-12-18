@@ -14,6 +14,9 @@ dependencies = [
   "rapidocr-onnxruntime>=1.4; sys_platform != 'darwin'",
 ]
 
+[project.optional-dependencies]
+voice = ["sounddevice>=0.5", "numpy>=1.26", "faster-whisper>=1.1"]
+
 [project.scripts]
 phonestream = "phonestream.cli:main"
 pstream = "phonestream.cli:main"

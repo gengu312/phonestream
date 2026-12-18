@@ -60,6 +60,27 @@ def parser():
     srv.add_argument("--port", type=int, default=8765)
     srv.add_argument("--device", "-d", help="Default Android device serial for live preview")
     srv.add_argument("--open", action="store_true", help="Open the local HUD overlay page in browser")
+    voice = sub.add_parser(
+        "voice", help="Optional companion voice override client for `pstream serve`"
+    )
+    voice.add_argument("--url", default="http://127.0.0.1:8765", help="Loopback server base URL")
+    voice.add_argument("--token", help="Bearer token printed by `pstream serve`")
+    voice.add_argument("--session", dest="session_id", help="Target session ID (default: active)")
+    voice.add_argument(
+        "--backend",
+        choices=["auto", "faster-whisper", "openai", "command"],
+        default="auto",
+        help="ASR backend",
+    )
+    voice.add_argument("--model", default="small", help="ASR model name")
+    voice.add_argument("--language", default="zh", help="ASR language hint")
+    voice.add_argument("--asr-url", help="OpenAI-compatible /v1 or /audio/transcriptions URL")
+    voice.add_argument("--asr-key", default="", help="Optional API key for --asr-url")
+    voice.add_argument("--asr-cmd", help="Local CLI command receiving WAV path (or {wav})")
+    voice.add_argument("--wav", dest="wav_path", help="Transcribe a single WAV file and push")
+    voice.add_argument("--stdin", dest="use_stdin", action="store_true", help="Push transcripts from stdin")
+    voice.add_argument("--vad-threshold", type=float, default=0.015, help="Energy VAD RMS threshold")
+    voice.add_argument("--no-stop-words", action="store_true", help="Disable voice stop-keyword interrupt")
     sub.add_parser("mcp", help="Start the stdio MCP server")
     return root
 
@@ -182,6 +203,24 @@ def main():
 
         serve(port=args["port"], open_ui=args["open"], device=args.get("device"))
         return 0
+    if args["command"] == "voice":
+        from .voice import run_cli
+
+        return run_cli(
+            url=args["url"],
+            token=args["token"],
+            session_id=args["session_id"],
+            backend=args["backend"],
+            model=args["model"],
+            language=args["language"],
+            asr_url=args["asr_url"],
+            asr_key=args["asr_key"],
+            asr_cmd=args["asr_cmd"],
+            wav_path=args["wav_path"],
+            use_stdin=args["use_stdin"],
+            vad_threshold=args["vad_threshold"],
+            stop_words=not args["no_stop_words"],
+        )
     if args["command"] == "mcp":
         from .mcp_server import mcp
 

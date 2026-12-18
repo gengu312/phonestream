@@ -107,12 +107,16 @@ pstream mcp
 
 # Optional advanced mode: loopback HTTP/SSE + 10-15fps MJPEG live HUD (/ui)
 pstream serve [--port 8765] [--device <serial>] [--open]
+
+# Optional companion voice override client (local VAD + ASR -> POST /sessions/{id}/voice)
+pstream voice --token <TOKEN> [--backend auto|faster-whisper|openai|command] [--stdin | --wav <file>]
 ```
 
 > **Optional Interactive Extensions (Opt-In) / 可选进阶交互能力（默认关闭，零侵入原有功能）**:
 > - `--guide-only`: Plans actions and emits target coordinates (`GuideAnnotation`) without injecting any touch/input into the phone.
 > - `--touch-takeover`: Watches physical touchscreen `/dev/input/eventX` (`adb shell getevent`) and immediately pauses (`paused_takeover`) whenever a human finger touches the screen.
 > - `pstream serve [--open]` & async MCP (`phone_start_run` / `phone_session_status`): Streams live `EventBus` events over loopback SSE (`127.0.0.1` + per-run bearer token), serves a 10–15fps `multipart/x-mixed-replace` **MJPEG live stream** (`/stream.mjpg` idle preview & `/sessions/{id}/stream.mjpg` reusing `ScrcpyTransport` in-memory frames), renders a self-contained offline zero-drift SVG overlay HUD at `/ui` (click rings, animated swipe trajectories, yellow/red buttons, voice/text override bar), and exposes `POST /sessions/{id}/voice` for external voice frontends.
+> - `pstream voice` (optional extra `phonestream[voice]`, zero core bloat): Companion energy-VAD + pluggable ASR (`faster-whisper`, OpenAI `/audio/transcriptions`, local CLI `--asr-cmd`, or `--stdin` pipe) that auto-discovers the active `pstream serve` session, speaks mid-run overrides, and interrupts immediately on stop words (`停下`/`别动`/`stop`).
 
 ---
 
