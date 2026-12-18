@@ -35,7 +35,26 @@ def test_bench_allowlist():
     assert not permitted("wechat", package, dict(kind="type", text="其他"), items)
     assert not permitted("wechat", "com.example", dict(kind="type", text="天气"), items)
     assert not permitted("wechat", package, dict(kind="tap", points=[15, 10]), items)
+    assert permitted(
+        "wechat",
+        package,
+        dict(kind="tap", points=[55, 10]),
+        [dict(text="Q 搜索本地或网络结果", bounds=[40, 0, 140, 20])],
+    )
+    assert permitted(
+        "wechat",
+        package,
+        dict(kind="tap", points=[15, 10]),
+        [dict(text="Q天气", bounds=[40, 0, 140, 20]), dict(text="搜索", bounds=[1, 1, 50, 20])],
+    )
     assert legacy_action(dict(_metadata="do", action="Launch", app="微信"), 100, 200) is None
+    bt_items = [
+        dict(text="WLAN", bounds=[212, 1144, 376, 1204]),
+        dict(text="蓝牙", bounds=[212, 1308, 320, 1368]),
+        dict(text="移动网络", bounds=[212, 1476, 424, 1536]),
+    ]
+    assert permitted("bluetooth", CASES["bluetooth"]["package"], dict(kind="tap", points=[598, 1337]), bt_items)
+    assert not permitted("bluetooth", CASES["bluetooth"]["package"], dict(kind="tap", points=[598, 1170]), bt_items)
 
 
 def test_missing_or_inaccurate_runs_cannot_pass():

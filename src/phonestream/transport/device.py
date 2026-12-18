@@ -64,9 +64,16 @@ class Device:
             return self.backend.frame()
 
     def focus(self):
-        windows = self.adb.shell("dumpsys", "window", "windows")
-        match = re.search(r"mCurrentFocus=.*?\s([\w.]+)/", windows)
-        return match[1] if match else ""
+        for subcommand in ("displays", "windows"):
+            output = self.adb.shell("dumpsys", "window", subcommand)
+            for pattern in (
+                r"mCurrentFocus=Window\{[^}]*\s([\w.]+)/",
+                r"mFocusedApp=ActivityRecord\{[^}]*\s([\w.]+)/",
+            ):
+                match = re.search(pattern, output)
+                if match:
+                    return match[1]
+        return ""
 
     def physical(self, size):
         if isinstance(self.backend, AdbFastTransport):

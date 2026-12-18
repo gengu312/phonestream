@@ -156,16 +156,16 @@ See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider th
 
 ---
 
-## Benchmark Plan / 真机评测基准表
+## Benchmark Results / 真机评测基准表
 
-> No real-device benchmark numbers have been recorded yet. All three scenarios below are pending execution; no automatic migration or replacement of legacy `phone-agent` is performed.
-> 以下三个真机评测场景均尚未执行，结果统一标注为「待测」，不会自动替换本机旧版工具。
+> Tested on Xiaomi `2605EPN8EC` (`oMLX` local `AutoGLM-Phone-9B-Multilingual-6bit`, coexisting with T3 60fps `scrcpy`). Latency gates (3× visual / ≤3.5 s) are not yet met under local 9B inference alone; legacy `phone-agent` remains untouched.
+> 已在小米 `2605EPN8EC` 真机实测（本地 `oMLX` `AutoGLM-Phone-9B`，与 T3 60fps 投屏 0 冲突共存；本地 9B 单步推理约 8–13 s 尚未达 3.5 s 门槛，旧版 `phone-agent` 保持原样不替换）。详见 [docs/BENCHMARK.md](docs/BENCHMARK.md)。
 
 | Scenario / 场景 | Baseline (`phone-agent`) | `PhoneStream` | Speedup / Status |
 | :--- | :--- | :--- | :--- |
-| 1. System Settings (Bluetooth) / 系统设置蓝牙 | 待测 (Pending) | 待测 (Pending) | 待测 (Pending) |
-| 2. WeChat Chinese Search / 微信中文搜索 | 待测 (Pending) | 待测 (Pending) | 待测 (Pending) |
-| 3. E-commerce Search & Price Check / 电商搜词看价 | 待测 (Pending) | 待测 (Pending) | 待测 (Pending) |
+| 1. System Settings (Bluetooth) / 系统设置蓝牙 | `30.67 s` (median VLM `15.34 s`, 100%) | `12.85 s` (`deeplink: 1`, VLM `11.55 s`, 100%) | **-58.1%** elapsed (`1.33×` visual) |
+| 2. WeChat Chinese Search / 微信中文搜索 | `44.41 s` (median VLM `15.70 s`, 100%) | `39.50 s` (median VLM `10.77 s`, 100%, IME restored) | **-11.1%** elapsed (`1.46×` visual) |
+| 3. E-commerce Search & Price Check / 电商搜词看价 | Blocked by JD CAPTCHA (`京东验证`) | Blocked by JD CAPTCHA (`京东验证`) | 待人工过验证后补测 (Pending) |
 
 ---
 

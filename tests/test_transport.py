@@ -270,6 +270,19 @@ def test_device_falls_back_to_memory_adb_on_init_and_runtime(monkeypatch):
     assert dev.focus() == "com.example.app"
     assert dev.physical((32, 48)) == (32, 48)
 
+    # Android 17 / HyperOS: displays reports null virtual displays before the active window
+    class DisplayFocusAdb(FakeAdb):
+        def shell(self, *args, timeout=8):
+            if args == ("dumpsys", "window", "displays"):
+                return (
+                    "  mCurrentFocus=null\n"
+                    "  mFocusedApp=null\n"
+                    "  mCurrentFocus=Window{fb21b67 u0 com.android.settings/.MiuiSettings}\n"
+                )
+            return super().shell(*args, timeout=timeout)
+
+    assert device.Device(DisplayFocusAdb(), mode="adb").focus() == "com.android.settings"
+
     # Runtime fallback when an active non-ADB backend drops mid-session
     class FailingBackend:
         def frame(self):

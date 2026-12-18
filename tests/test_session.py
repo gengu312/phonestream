@@ -199,3 +199,7 @@ def test_links_and_goal_red():
     assert links.resolve("打开系统设置蓝牙")["text"] == "android.settings.BLUETOOTH_SETTINGS"
     assert links.resolve("打开京东搜索ABC & 水，查看价格")["text"].endswith("ABC%20%26%20%E6%B0%B4")
     assert classify({"kind": "open-url", "text": "https://example.org/checkout"}, []) == "red"
+    assert classify({"kind": "tap", "points": [10, 20]}, [dict(text="蓝牙", bounds=[0, 0, 20, 20]), dict(text="已开启＞", bounds=[30, 0, 80, 20])]) == "green"
+    assert classify({"kind": "tap", "points": [10, 20]}, [dict(text="开启蓝牙", bounds=[0, 0, 40, 20])]) == "yellow"
+    assert classify({"kind": "type", "text": "天气"}, [dict(text="可按住提问 找人或发消息", bounds=[0, 0, 40, 20])]) == "green"
+    assert classify({"kind": "type", "text": "你好"}, [dict(text="发消息", bounds=[0, 0, 40, 20])]) == "yellow"

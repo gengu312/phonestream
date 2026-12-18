@@ -14,7 +14,7 @@ RED = re.compile(
     r"securitycode|enterpin|unlock|signin|login|permission|allow|authorize|deviceadmin|factoryreset"
 )
 YELLOW = re.compile(
-    r"发送|发消息|发给|转发|发布|分享|删除|移除|清空|卸载|修改设置|开启|关闭|切换|启用|禁用|提交|保存|确认|确定|send|share|delete|remove|submit|publish|enable|disable|turnon|turnoff|save|confirm"
+    r"发送|(?<!或)发消息|发给|转发|发布|分享|删除|移除|清空|卸载|修改设置|(?<![已未])(?:开启|关闭)|切换|启用|禁用|提交|保存|确认|确定|send|share|delete|remove|submit|publish|enable|disable|turnon|turnoff|save|confirm"
 )
 
 

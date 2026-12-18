@@ -60,6 +60,22 @@ def test_autoglm_actions():
     }
 
 
+def test_autoglm_unescaped_quotes_and_newlines_in_text_fields():
+    raw_finish = (
+        '<answer>finish(message="任务已完成！我已经打开系统设置并查看了蓝牙状态。'
+        '根据当前显示，**蓝牙已开启**（显示"已开启"状态）。")'
+    )
+    assert parse(raw_finish, "autoglm", IMG, FRAME) == {
+        "kind": "finish",
+        "text": '任务已完成！我已经打开系统设置并查看了蓝牙状态。根据当前显示，**蓝牙已开启**（显示"已开启"状态）。',
+    }
+    raw_type = '<answer>do(action="Type", text="搜索"保温杯"\n第二行")</answer>'
+    assert parse(raw_type, "autoglm", IMG, FRAME) == {
+        "kind": "type",
+        "text": '搜索"保温杯"\n第二行',
+    }
+
+
 def test_autoglm_rejects_code_injection_and_oob():
     executed = []
 

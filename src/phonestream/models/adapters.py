@@ -224,13 +224,45 @@ def _extract_autoglm_expr(raw: str) -> str:
     raise ValueError(f"Unrecognized AutoGLM output: {raw!r}")
 
 
+_AUTOGLM_FINISH_FALLBACK_RE = re.compile(
+    r'^\s*finish\s*\(\s*(?:message\s*=\s*)?(["\'])(.*)\1\s*\)\s*$',
+    re.DOTALL,
+)
+_AUTOGLM_TYPE_FALLBACK_RE = re.compile(
+    r'^\s*do\s*\(\s*action\s*=\s*(["\'])(?:Type|Type_Name)\1\s*,\s*text\s*=\s*(["\'])(.*)\2\s*\)\s*$',
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _parse_autoglm_fallback(expr: str) -> dict[str, Any] | None:
+    if m := _AUTOGLM_FINISH_FALLBACK_RE.match(expr):
+        return {"kind": "finish", "text": m.group(2)}
+    if m := _AUTOGLM_TYPE_FALLBACK_RE.match(expr):
+        return {"kind": "type", "text": m.group(3)}
+    return None
+
+
 def _parse_autoglm(
     raw: str,
     scale: tuple[float, float],
     frame_size: tuple[int, int],
 ) -> dict[str, Any]:
     expr = _extract_autoglm_expr(raw)
-    func, args, kw = _parse_call(expr)
+    try:
+        func, args, kw = _parse_call(expr)
+    except ValueError:
+        if fallback := _parse_autoglm_fallback(expr):
+            return fallback
+        escaped = (
+            expr.replace("\r\n", "\n")
+            .replace("\n", r"\n")
+            .replace("\r", r"\r")
+            .replace("\t", r"\t")
+        )
+        if escaped != expr:
+            func, args, kw = _parse_call(escaped)
+        else:
+            raise
 
     if func == "finish":
         if args and "message" not in kw:

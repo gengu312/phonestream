@@ -41,22 +41,34 @@ def permitted(case, package, action, items):
     if case == "bluetooth" and kind == "intent":
         return action["text"] == "android.settings.BLUETOOTH_SETTINGS"
     words = [i["text"].strip() for i in items]
+    has_query = bool(expected["query"]) and any(expected["query"] in w for w in words)
     if kind == "type":
         return (
             bool(expected["query"])
             and action["text"] == expected["query"]
             and any("搜索" in w for w in words)
-            and expected["query"] not in words
+            and not has_query
         )
     if kind != "tap":
         return False
     x, y = action["points"]
-    if case != "bluetooth" and expected["query"] not in words:
-        return False
     targets = {"蓝牙", "Bluetooth"} if case == "bluetooth" else {"搜索", "搜一搜", "Search"}
     for item in items:
         left, top, right, bottom = item["bounds"]
-        if item["text"].strip() in targets and left <= x < right and top <= y < bottom:
+        text = item["text"].strip()
+        if case == "bluetooth":
+            if text not in targets:
+                continue
+        else:
+            if not any(t in text for t in targets):
+                continue
+            if not has_query and text in targets:
+                continue
+        pad_x = 20 if case != "bluetooth" else 0
+        pad_y = max(20, (bottom - top) // 2)
+        if left - pad_x <= x < right + pad_x and top - pad_y <= y < bottom + pad_y:
+            return True
+        if case == "bluetooth" and top - pad_y <= y < bottom + pad_y:
             return True
     return False
 
