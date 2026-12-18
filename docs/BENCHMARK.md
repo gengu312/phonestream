@@ -26,15 +26,17 @@
 - **M6.1 真 MJPEG 连续流（真机 `ScrcpyTransport` 内存直出）**：
   - 实测 `/stream.mjpg?fps=15` 在小米 `2605EPN8EC` 上连续 15 帧耗时 **`1.02 s`**（实测 **`14.6 fps`**，单帧均重 `18.3 KB`），直接复用 `scrcpy` 守护进程 JPEG 帧字节，免除重复解码/重编码开销；支持无活跃会话时的设备实时预览，且息屏降级 `AdbFastTransport` 时自动限频并在唤醒后 10s 内自动升回 `scrcpy`。
 - **M6.2 单步视觉延迟攻坚（真实小米 `720×1568` 截图 + 本机 Apple Vision OCR + 本机 Magpie 网关实测；注：因本轮实测时手机处于锁屏状态，以下单步模型延迟为基于真实手机截帧的同条件对照回放数据，与第 1 节整链路真机跑分分开标注）**：
-  - **引擎流水线固定省时（本地 9B / 云端通用）**：`observe()` 并发取 `focus`（~30 ms）与 `frame`（~4 ms）；计划后校验引入 `FrameDiffWatcher.same_frame`（180×320 灰度 RMS ≤ 1.5），屏幕静止时直接复用已有 OCR 与安全校验结果，**每步静态视觉动作稳定省去 `360–400 ms` 重复 Apple Vision OCR**（一旦像素变化立即回落完整 OCR + 红灯护栏复检）；`models/client.py` 复用 keep-alive `httpx.AsyncClient` 连接池并支持 Profile 级 `max_tokens` / `extra_body`。
+  - **引擎流水线优化（本地 9B / 云端通用）**：`observe()` 并发取 `focus`（~30 ms）与 `frame`（~4 ms）；计划后校验引入 `FrameDiffWatcher.same_frame`（原尺寸逐像素比较），仅在前台应用和画面完全一致时直接复用已有 OCR 与安全校验结果，**命中时可省去约 `360–400 ms` 重复 Apple Vision OCR**（一旦像素变化立即回落完整 OCR + 红灯护栏复检）；`models/client.py` 复用 keep-alive `httpx.AsyncClient` 连接池并支持 Profile 级 `max_tokens` / `extra_body`。
   - **Tier 1.5 System One (`openai_json`) + Tier 2 Fast VLM 分层对照（单步推理耗时）**：
 
 | 单步测试样例（真实小米 `720×1568` 帧） | M5 基线 (`gpt-6.3-astra`) | M6.2 Tier 2 Fast VLM (`doubao-seed-2-1-lite`, `thinking: disabled`) | M6.2 Tier 1.5 System One (`deepseek-flash`, `openai_json`) | 提速倍率 |
 | --- | --- | --- | --- | --- |
 | 蓝牙状态读取 (`BT-status`) | `9239 ms` | **`2680 ms`** (`finish`) | **`494 ms`** (`finish` 命中) | Tier 2 **3.45×** / Tier 1.5 **18.7×** |
 | 蓝牙点击设备名称 (`BT-tap`) | `6532 ms` | **`1400 ms`** (`tap [324, 481]`) | `678 ms`（未命中自动回退 Tier 2） | Tier 2 **4.67×**（进入 `1.4s` 级） |
-| 京东首条商品看价 (`JD-price`) | `4997 ms` | **`2207 ms`**（或 `gpt-6.3-astra` `low` **`3176 ms`** 直出 `¥114.95`） | `1202 ms`（需视觉排版，自动回退 VLM） | **2.26×**（复杂看价直出 **1.57×**） |
+| 京东首条商品看价 (`JD-price`) | `4997 ms` | `2207 ms`（返回 `tap`，未读出价格） | `1202 ms`（需视觉排版，自动回退 VLM） | 未完成读价，不计提速 |
 | 京东点击「销量」筛选 (`JD-tap`) | `5451 ms` (`[514, 274]`) | **`2079 ms`** (`[510, 274]`) | **`358 ms`** (`[514, 275]` 命中，1px 精度) | Tier 2 **2.62×** / Tier 1.5 **15.2×** |
+
+各列独立计时，不含 OCR、执行、等待或回退开销。京东看价另测 `gpt-6.3-astra`（`low`）直接读出 `¥114.95` 用时 `3176 ms`。这些单次回放不能证明端到端每步稳定在 1–2 秒。
 
 ## 4. 旧版保护与运行口径
 

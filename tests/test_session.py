@@ -227,7 +227,10 @@ def test_post_plan_skips_redundant_ocr_when_frame_unchanged_and_rechecks_when_ch
 
     # Changed frame during VLM planning triggers fresh OCR and red-guard interception
     ocr.read.reset_mock()
-    changed = Image.new("RGB", (100, 200), "black")
+    img1 = Image.new("RGB", (720, 1568), "white")
+    changed = img1.copy()
+    # A small local change can be lost in a whole-screen grayscale average.
+    changed.paste("#bbbbbb", (5, 20, 85, 24))
     device.frame.side_effect = [img1, changed]
     ocr.read.side_effect = [
         [dict(text="搜索", bounds=[5, 20, 35, 40])],

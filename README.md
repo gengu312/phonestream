@@ -180,7 +180,7 @@ See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider th
 | 2. WeChat Chinese Search / 微信中文搜索 | `44.41 s` (100%) | **`18.00 s`** (0 replans, IME restored, 100%) | Auto-locked to local (`18.00 s`, Q4 privacy) | Local **-59.5% (2.47×)** |
 | 3. E-commerce Search & Price / 电商搜词看价 | `43.50 s` (`¥114.95`, 100%) | **`41.54 s`** (`¥114.95`, 100%) | **`24.89 s`** (`¥114.95` JSON, 100%) | Local **-4.5%** / Cloud **-42.8% (2.2×/step)** |
 
-> **M6.2 Single-Step Speedup Highlights / 单步提速实测亮点**：With `FrameDiffWatcher.same_frame` post-plan OCR bypass (-360–400 ms/step), persistent HTTP keep-alive pooling, optional Tier 1.5 `openai_fast` (`deepseek-flash`), and Tier 2 Fast VLM (`doubao-seed-2-1-lite`, `thinking: disabled`), single-step planning on real `720×1568` Xiaomi frames dropped from `5.0–9.2 s` down to **`0.36–0.49 s`** (Tier 1.5 hits) and **`1.40–2.68 s`** (Tier 2 Fast VLM). Full breakdown in [docs/BENCHMARK.md](docs/BENCHMARK.md).
+> **M6.2 单步推理回放 / Model latency on recorded frames** — On four Xiaomi screenshot prompts, optional Tier 1.5 returned actions in **0.36–0.49 s** on two hits. The other two needed VLM fallback. The fast VLM responded in **1.40–2.68 s**, including one tap that did not answer the price question. These timings exclude OCR, fallback and device actions. Post-plan OCR is reused only if the foreground package and every pixel match. See [benchmark details](docs/BENCHMARK.md).
 
 ---
 
