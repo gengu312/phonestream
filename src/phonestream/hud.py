@@ -132,6 +132,7 @@ HUD_HTML = """<!doctype html>
       <div class="row">
         <input id="profileInput" type="text" placeholder="Profile（留空按配置路由，填名称固定模型组）" />
         <label class="chk"><input id="guideChk" type="checkbox" /> 只标注不点击</label>
+        <label class="chk"><input id="duplexChk" type="checkbox" /> 提前规划一步</label>
         <label class="chk"><input id="touchChk" type="checkbox" checked /> 触屏即接管</label>
       </div>
     </div>
@@ -280,7 +281,7 @@ function connectSSE(sid) {
   setBadge("running");
   startMjpegStream(sid);
   es = new EventSource(`/sessions/${sid}/events?token=${encodeURIComponent(token)}`);
-  ["FrameUpdated", "ActionPlanned", "GuideAnnotation", "ActionExecuted", "GuardrailTriggered", "SessionFinished"].forEach((k) => {
+  ["VoiceHeld", "VoiceAnswer", "PlanDiscarded", "FrameUpdated", "ActionPlanned", "GuideAnnotation", "ActionExecuted", "GuardrailTriggered", "SessionFinished"].forEach((k) => {
     es.addEventListener(k, (ev) => {
       const parsed = JSON.parse(ev.data);
       const d = parsed.data || {};
@@ -326,6 +327,7 @@ $("startBtn").onclick = async () => {
   if (!goal) return;
   const body = {
     goal,
+    duplex: $("duplexChk").checked,
     guide_only: $("guideChk").checked,
     touch_takeover: $("touchChk").checked,
   };
@@ -366,11 +368,21 @@ $("micBtn").onclick = () => {
   if (!SR) { addLog("Voice", { error: "Browser SpeechRecognition unavailable; use POST /sessions/{id}/voice" }); return; }
   const rec = new SR();
   rec.lang = "zh-CN";
+  const sid = activeSid;
+  let held;
+  rec.onspeechstart = () => {
+    if (sid) held = fetch(`/sessions/${sid}/voice`, {method:"POST", headers:authHeaders, body:JSON.stringify({started:true})});
+  };
+  rec.onerror = () => addLog("Voice", {error:"识别失败，若已暂停请说继续或停止"});
   rec.onresult = async (ev) => {
     const transcript = ev.results[0][0].transcript;
     $("overrideInput").value = transcript;
-    if (activeSid) {
-      const r = await fetch(`/sessions/${activeSid}/voice`, { method: "POST", headers: authHeaders, body: JSON.stringify({ transcript, final: true }) });
+    if (sid && sid === activeSid) {
+      await held;
+      const stop = /^(停|停下|停止|别动|别点了|取消|中止|stop|cancel|abort|halt)[!！。.]*$/i.test(transcript.trim());
+      const r = await fetch(`/sessions/${sid}/${stop ? "override" : "voice"}`, {
+        method: "POST", headers: authHeaders, body: JSON.stringify(stop ? {} : { transcript, final: true })
+      });
       addLog("VoiceOverride", await r.json());
     }
   };

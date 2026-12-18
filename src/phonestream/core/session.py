@@ -5,7 +5,7 @@ import json
 import re
 import subprocess
 import time
-from contextlib import suppress
+from copy import copy
 
 import httpx
 
@@ -23,6 +23,14 @@ from .store import folder, save, snapshot
 
 
 class Replan(Exception):
+    pass
+
+
+class VoiceHold(Exception):
+    pass
+
+
+class SensitiveQuestion(Exception):
     pass
 
 
@@ -74,6 +82,12 @@ class Session:
         self.image = None
         self.pending = None
         self._cached_obs = None
+        self.duplex = options.get("duplex", False)
+        self.prefetch = None
+        self.metrics = dict(attempted=0, reused=0, stale=0, predictions=0)
+        self.held = False
+        self.question = None
+        self.remaining = 0
         if previous:
             self.history = previous["history"]
             self.counts.update(previous["counts"])
@@ -94,12 +108,33 @@ class Session:
             self.bus.submit(ControlEvent("StepOverride" if goal else "UserInterrupt", goal or ""))
         while not self.bus.controls.empty():
             event = self.bus.controls.get_nowait()
+            if event.kind == "SpeechStarted":
+                self.held = True
+                self.question = None
+                self.bus.publish("VoiceHeld")
+                raise VoiceHold
             if event.kind == "UserInterrupt":
                 raise InterruptedError
             if event.kind == "HumanTouchTakeover":
                 raise HumanTakeover(event.text)
             if event.kind in {"StepOverride", "VoiceTranscriptChunk"} and event.text.strip():
-                self.goal = self.options["goal"] = event.text.strip()
+                text = event.text.strip()
+                if event.kind == "VoiceTranscriptChunk":
+                    command = text.rstrip("。！.!？?").casefold()
+                    if command in {"继续", "继续执行", "resume", "continue"}:
+                        self.held = False
+                        self.question = None
+                        raise VoiceHold
+                    if command in {"暂停", "等一下", "pause"}:
+                        self.held = True
+                        raise VoiceHold
+                    if re.match(r"^(问一下|插问|ask )", command):
+                        self.question = text
+                        self.held = True
+                        raise VoiceHold
+                self.held = False
+                self.question = None
+                self.goal = self.options["goal"] = text
                 self.first = True
                 self.resolved = False
                 self.history = []
@@ -112,18 +147,135 @@ class Session:
             if event.kind == "GoalSubmitted":
                 self.goal = event.text
 
-    async def interruptible(self, coro):
-        task = asyncio.create_task(coro)
+    async def interruptible(self, coro, image=None):
+        task = asyncio.ensure_future(coro)
+        watch = image is not None and self.duplex
+        baseline = FrameDiffWatcher.sample(image) if watch else None
+        last = time.monotonic()
         try:
             while not task.done():
-                await asyncio.wait([task], timeout=0.05)
+                await asyncio.wait([task], timeout=0.04)
                 self.control()
+                if watch and not task.done() and time.monotonic() - last >= 0.08:
+                    fresh = await asyncio.to_thread(self.device.frame)
+                    last = time.monotonic()
+                    if fresh.size != image.size or FrameDiffWatcher.difference(
+                        baseline, FrameDiffWatcher.sample(fresh)
+                    ) > 8:
+                        task.cancel()
+                        self.metrics["stale"] += 1
+                        self.bus.publish("PlanDiscarded", reason="screen changed")
+                        await asyncio.to_thread(
+                            self.controls.watcher.wait, self.device, fresh, 0.6, False
+                        )
+                        raise Replan
             return task.result()
         finally:
             if not task.done():
                 task.cancel()
-                with suppress(asyncio.CancelledError):
-                    await task
+            await asyncio.gather(task, return_exceptions=True)
+
+    async def answer_question(self, question):
+        # A side question never reaches Controls or replaces the task history.
+        package, image, items, _ = await self.observe()
+        self.privacy.observe(package, question)
+        if classify({"kind": "observe"}, items, question) == "red":
+            raise SensitiveQuestion
+        self.control()
+        try:
+            result = await self.interruptible(
+                client.predict(
+                    self.privacy.select(), "vlm_fast", "只读，直接回答问题，禁止操作：" + question,
+                    [], image, items, self.general,
+                ),
+                image,
+            )
+        except (client.InvalidAction, httpx.HTTPError):
+            self.bus.publish("VoiceAnswer", text="暂时无法回答，原任务仍暂停")
+            return
+        answer = result.get("text") if result["kind"] == "finish" else None
+        self.bus.publish("VoiceAnswer", text=answer or "无法只读回答，未执行操作")
+
+    @staticmethod
+    def near_frame(a, b):
+        return a.size == b.size and FrameDiffWatcher.difference(
+            FrameDiffWatcher.sample(a), FrameDiffWatcher.sample(b)
+        ) < 0.15
+
+    @staticmethod
+    def same_targets(old, new):
+        # Vision confidence and bounding boxes can jitter between JPEG frames.
+        return len(old) == len(new) and all(
+            a["text"] == b["text"]
+            and all(abs(x - y) <= 4 for x, y in zip(a["bounds"], b["bounds"]))
+            for a, b in zip(old, new)
+        )
+
+    async def settle(self, image, before, action, allow_prefetch):
+        delay = 0.40 if action["kind"] in {"back", "home", "swipe", "wait"} else 0.85
+        args = (self.device, image, self.controls.timeout, True, delay)
+        watcher = self.controls.watcher
+        # After a miss, avoid paying for another speculative request this run.
+        missed = self.metrics["attempted"] > self.metrics["reused"]
+        if not self.duplex or not allow_prefetch or delay < 0.5 or missed:
+            _, idle = await asyncio.to_thread(watcher.wait, *args)
+            self.control()
+            return idle, await self.observe()
+
+        loop = asyncio.get_running_loop()
+        ready = asyncio.Event()
+        wait = asyncio.create_task(asyncio.to_thread(
+            watcher.wait, *args, on_stable=lambda: loop.call_soon_threadsafe(ready.set)
+        ))
+        signal = asyncio.create_task(ready.wait())
+        early = None
+        try:
+            await asyncio.wait([wait, signal], return_when=asyncio.FIRST_COMPLETED)
+            if not wait.done():
+                early = await self.observe()
+                package, frame, items, after = early
+                self.control()
+                if classify({"kind": "observe"}, items, self.goal) == "red":
+                    await wait
+                    return False, early
+                # Even if settling just finished, inference can overlap the
+                # final frame/foreground check and any required second OCR.
+                if not wait.done() or (
+                    wait.result()[1] and self.near_frame(frame, wait.result()[0])
+                ):
+                    router = copy(self.router)
+                    router.update(before, action, after)
+                    self.metrics["attempted"] += 1
+                    self.prefetch = asyncio.create_task(self.plan(package, frame, items, router))
+            _, idle = await wait
+            self.control()
+            if early and idle:
+                current, fresh = await asyncio.gather(
+                    asyncio.to_thread(self.device.focus), asyncio.to_thread(self.device.frame)
+                )
+                self.privacy.observe(current)
+                if current == early[0] and FrameDiffWatcher.same_frame(early[1], fresh):
+                    return idle, early
+            final = await self.observe()
+            # A changed frame always receives a full OCR and safety pass. Only
+            # tolerate codec noise with matching text, geometry and routing.
+            if early and idle and self.prefetch is not None:
+                if (
+                    early[0] == final[0] and self.near_frame(early[1], final[1])
+                    and self.same_targets(early[2], final[2]) and early[3] == final[3]
+                ):
+                    return idle, final
+            await self.discard_prefetch()
+            return idle, final
+        finally:
+            signal.cancel()
+            await asyncio.gather(signal, wait, return_exceptions=True)
+
+    async def discard_prefetch(self):
+        if self.prefetch is not None:
+            self.prefetch.cancel()
+            await asyncio.gather(self.prefetch, return_exceptions=True)
+            self.prefetch = None
 
     async def observe(self):
         package, image = await asyncio.gather(
@@ -146,7 +298,7 @@ class Session:
             raise Replan
         return package, image, items, self.encoder.encode(image, items)
 
-    async def plan(self, package, image, items):
+    async def plan(self, package, image, items, router=None):
         if self.first and self.general["enable_deeplink"] and not self.options.get("no_deeplink"):
             action = self.registry.resolve(self.goal)
             if action:
@@ -169,7 +321,7 @@ class Session:
                     "text": "\n".join(i["text"] for i in nodes or items),
                 }
         profile = self.dynamic.settings if self.dynamic else self.privacy.select()
-        tier = self.router.tier(profile)
+        tier = (router or self.router).tier(profile)
         read_only = re.search(
             r"只读|禁止任何操作|(?:不要|禁止|不得)(?:点击|操作)|保持原状|"
             r"\bread[- ]only\b|\bdo not (?:tap|click|interact)\b", self.goal, re.I
@@ -182,10 +334,8 @@ class Session:
             candidates = items
             if not candidates and self.config["decision"].get("profile"):
                 candidates = await asyncio.to_thread(self.controls.tree, image, 0.15)
-            action = await self.interruptible(
-                decision.decide(
-                    self.config, self.privacy, self.goal, package, self.history, candidates, image
-                )
+            action = await decision.decide(
+                self.config, self.privacy, self.goal, package, self.history, candidates, image
             )
             if action:
                 if not conflicts(action):
@@ -195,6 +345,7 @@ class Session:
                 self.privacy.warnings.add("Rejected decision action for read-only goal.")
 
         async def predict(candidate, route):
+            self.metrics["predictions"] += 1
             result = await client.predict(
                 candidate, route, self.goal, self.history, image, items, self.general
             )
@@ -205,12 +356,12 @@ class Session:
             return result
 
         if self.dynamic:
-            tier, action = await self.interruptible(self.dynamic.predict(tier, predict))
+            tier, action = await self.dynamic.predict(tier, predict)
         else:
             # Pinned profiles retain the original single strong-model retry.
             while True:
                 try:
-                    action = await self.interruptible(predict(profile, tier))
+                    action = await predict(profile, tier)
                     break
                 except client.InvalidAction as exc:
                     strong = profile.get("strong_model")
@@ -265,6 +416,7 @@ class Session:
             takeover_reason=summary if paused else None,
             warnings=sorted(self.privacy.warnings),
             step_timings=self.timings,
+            **({"duplex": self.metrics} if self.duplex else {}),
         )
 
     async def step(self):
@@ -280,7 +432,7 @@ class Session:
             self.pending = None
             return self.finish("paused_takeover", "Sensitive goal or screen")
         plan_start = time.monotonic()
-        if self.dynamic:
+        if self.dynamic and self.prefetch is None:
             self.dynamic.last_choice = {}
         if self.pending:
             if (
@@ -294,7 +446,13 @@ class Session:
             route, action = self.pending["route"], self.pending["action"]
             self.pending = None
         else:
-            route, action = await self.plan(package, image, items)
+            prefetched = self.prefetch
+            self.prefetch = None
+            route, action = await self.interruptible(
+                prefetched or self.plan(package, image, items), image
+            )
+            if prefetched is not None:
+                self.metrics["reused"] += 1
         plan_ms = round((time.monotonic() - plan_start) * 1000)
         choice = self.dynamic.last_choice if self.dynamic else {}
         self.control()
@@ -314,6 +472,17 @@ class Session:
         )
         if action["kind"] == "takeover":
             return self.finish("paused_takeover", "Model requested manual takeover")
+        if self.duplex and action["kind"] == "finish" and route.startswith(("vlm", "decision")):
+            current, fresh = await asyncio.gather(
+                asyncio.to_thread(self.device.focus), asyncio.to_thread(self.device.frame)
+            )
+            self.privacy.observe(current)
+            self.control()
+            if current != package or fresh.size != image.size or FrameDiffWatcher.difference(
+                FrameDiffWatcher.sample(image), FrameDiffWatcher.sample(fresh)
+            ) > 8:
+                self.metrics["stale"] += 1
+                raise Replan
         if action["kind"] == "finish" and not action.get("uncertain"):
             self.timings.append(
                 dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms, **choice)
@@ -397,14 +566,13 @@ class Session:
         )
         self.first = False
         self.history.append(action)
-        settle = 0.40 if action["kind"] in {"back", "home", "swipe", "wait"} else 0.85
-        _, idle = await asyncio.to_thread(
-            self.controls.watcher.wait, self.device, image, self.controls.timeout, True, settle
+        idle, observation = await self.settle(
+            image, before, action, self.remaining > 1 and route != "ocr_fast"
         )
         if idle:
             self.bus.publish("IdleDetected")
         self.control()
-        next_pkg, next_img, next_items, after = await self.observe()
+        next_pkg, next_img, next_items, after = observation
         if classify({"kind": "observe"}, next_items) == "red":
             return self.finish("paused_takeover", "Sensitive screen after action")
         self._cached_obs = (next_pkg, next_img, next_items, after)
@@ -428,18 +596,32 @@ class Session:
         self.started = time.monotonic()
         marker = self.path / "running"
         marker.touch()
-        self.bus.submit(
-            ControlEvent("TakeoverResolved" if self.resolved else "GoalSubmitted", self.goal)
-        )
         try:
-            for _ in range(self.options.get("max_steps", 20)):
+            self.remaining = self.options.get("max_steps", 20)
+            while self.remaining > 0:
                 try:
+                    self.control()
+                    if self.held:
+                        if self.question:
+                            question, self.question = self.question, None
+                            await self.answer_question(question)
+                        else:
+                            await asyncio.sleep(0.025)
+                        continue
                     result = await self.step()
                     if result:
                         return result
-                except Replan:
+                except VoiceHold:
+                    self._cached_obs = None
+                    self.pending = None
+                    await self.discard_prefetch()
                     continue
+                except Replan:
+                    await self.discard_prefetch()
+                self.remaining -= 1
             return self.finish("max_steps", "Step limit reached")
+        except SensitiveQuestion:
+            return self.finish("paused_takeover", "Sensitive question or screen")
         except HumanTakeover:
             self.pending = None
             return self.finish("paused_takeover", "Human touched screen; paused for manual takeover")
@@ -458,5 +640,6 @@ class Session:
                 "failed", str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__
             )
         finally:
+            await self.discard_prefetch()
             marker.unlink(missing_ok=True)
             (self.path / "interrupt.json").unlink(missing_ok=True)

@@ -87,6 +87,7 @@ async def phone_run(
     auto_confirm: bool = False,
     guide_only: bool = False,
     touch_takeover: bool = False,
+    duplex: bool = False,
 ) -> dict[str, Any]:
     """Run an Android goal. Only enable cloud exceptions or yellow actions with user consent."""
     return await call(
@@ -100,6 +101,7 @@ async def phone_run(
         auto_confirm=auto_confirm,
         guide_only=guide_only,
         touch_takeover=touch_takeover,
+        duplex=duplex,
     )
 
 
@@ -114,6 +116,7 @@ async def phone_start_run(
     auto_confirm: bool = False,
     guide_only: bool = False,
     touch_takeover: bool = False,
+    duplex: bool = False,
 ) -> dict[str, Any]:
     """Start an asynchronous Android session and return session_id immediately without blocking."""
     try:
@@ -127,6 +130,7 @@ async def phone_start_run(
                 auto_confirm=auto_confirm,
                 guide_only=guide_only,
                 touch_takeover=touch_takeover,
+                duplex=duplex,
             ),
             device=device,
         )

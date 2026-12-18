@@ -136,7 +136,7 @@ class FrameDiffWatcher:
         # Only exact pixel equality can skip post-plan OCR and safety checks.
         return a is b or a == b
 
-    def wait(self, stream, initial, timeout=2.5, after_action=True, min_settle=0.85):
+    def wait(self, stream, initial, timeout=2.5, after_action=True, min_settle=0.85, on_stable=None):
         end = time.monotonic() + timeout
         previous = self.sample(initial)
         frame = initial
@@ -148,11 +148,15 @@ class FrameDiffWatcher:
             time.sleep(0.05)
             frame = stream.frame()
             current = self.sample(frame)
-            if self.difference(previous, current) > 1.1:
+            delta = self.difference(previous, current)
+            if delta > 1.1:
                 changed = True
                 stable = 0
             else:
                 stable += 1
+            if on_stable and changed and delta < 0.12:
+                on_stable()
+                on_stable = None
             elapsed = time.monotonic() - start
             if stable >= needed and (
                 not after_action

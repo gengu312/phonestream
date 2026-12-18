@@ -248,3 +248,13 @@ PhoneStream 的实现与生态互通受益于上述优秀开源项目与协议�
 
 - Full dependency licenses, on-demand component notices, and clean-room compatibility details: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 - Project licenses / 本项目协议：[GNU AGPL-3.0 (LICENSE)](LICENSE) · [Commercial Dual License (COMMERCIAL-LICENSE.md)](COMMERCIAL-LICENSE.md)
+
+### M7 · 语音暂停、插问与提前规划
+
+`pstream run "打开蓝牙设置，查看蓝牙当前状态，只读，禁止点击" --profile local --duplex --json` 会在推理时监听画面变化，最多提前规划一步。HTTP 创建会话、MCP 的 `phone_run` / `phone_start_run` 接受 `duplex: true`，网页控制台也可勾选「提前规划一步」。默认关闭。取消请求仍可能计费，首次预取落空后本轮不再预取。结果中 `duplex` 记录预取次数、复用次数、过时计划次数和任务视觉模型调用次数。预取与等待重叠时，`plan_ms` 仅表示进入该步后还需等待的时间。见[小米实测](docs/BENCHMARK.md#m7)。
+
+普通麦克风模式在检测到有效语音时先暂停后续动作，等待转写。已发给 Android 的动作无法撤销。启动 `pstream serve` 并在网页中开始任务，另一个终端设置本次服务的 `PHONESTREAM_SERVER_TOKEN` 后，在仓库运行 `uv run --extra voice pstream voice --backend faster-whisper`。首次使用本地转写可能需下载模型。浏览器语音识别服务由浏览器决定。
+
+- 说「暂停」保持等待，「问一下，当前在哪个页面」只读插问，答案通过 `VoiceAnswer` 事件显示。说「继续」重新读屏并沿用原任务历史，「停止」终止会话。其他内容作为新目标。空转写或识别失败后保持暂停，可通过另一客户端发送「继续」。
+- 外部客户端可在起声时向同一会话的 `POST /sessions/{id}/voice` 发 `{"started":true}`，再发 `{"transcript":"继续"}`。停止使用 `POST /sessions/{id}/override` 和空对象。保持暂停期间会话仍占用设备。
+- 可选的实时音视频问答用 `uv run --extra voice pstream voice --realtime-port 9000 --model MODEL_ID`。需要自备可信的本地 Realtime 服务，地址固定为 `ws://127.0.0.1:9000/v1/realtime`（端口可改），支持 24 kHz PCM、图片和文本输出。每次发言发送一张会话最近画面和语音流，答案只显示在终端，不能触发动作。该模式保持暂停，可另用 `pstream voice --stdin` 输入「继续」。请确保本地服务不会转发数据。

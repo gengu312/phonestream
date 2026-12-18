@@ -46,6 +46,7 @@ def parser():
     run.add_argument("--max-steps", type=int, default=20)
     run.add_argument("--allow-cloud-sensitive", action="store_true")
     run.add_argument("--no-deeplink", action="store_true")
+    run.add_argument("--duplex", action="store_true", help="Watch for stale plans and prefetch one step during settling")
     run.add_argument("--guide-only", action="store_true", help="Plan and emit coordinates without injecting actions")
     run.add_argument("--touch-takeover", action="store_true", help="Pause for takeover on physical touchscreen press")
     add("resume").add_argument("session_id")
@@ -73,6 +74,7 @@ def parser():
         help="ASR backend",
     )
     voice.add_argument("--model", default="small", help="ASR model name")
+    voice.add_argument("--realtime-port", type=int, help="Read-only voice Q&A on local Realtime WebSocket port (requires --model)")
     voice.add_argument("--language", default="zh", help="ASR language hint")
     voice.add_argument("--asr-url", help="OpenAI-compatible /v1 or /audio/transcriptions URL")
     voice.add_argument("--asr-key", default="", help="Optional API key for --asr-url")
@@ -220,6 +222,7 @@ def main():
             use_stdin=args["use_stdin"],
             vad_threshold=args["vad_threshold"],
             stop_words=not args["no_stop_words"],
+            realtime_port=args["realtime_port"],
         )
     if args["command"] == "mcp":
         from .mcp_server import mcp

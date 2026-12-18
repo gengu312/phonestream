@@ -299,3 +299,120 @@ def test_read_only_conflict_without_other_model_stops(rig):
     assert result["status"] == "paused_takeover"
     client.predict.assert_awaited_once()
     device.backend.act.assert_not_called()
+
+
+def test_voice_hold_question_and_resume_keep_history(rig):
+    device, config = rig
+    bus = EventBus()
+    events = bus.subscribe()
+    session = Session(store.new_id(), Controls(device, config), config,
+                      {"goal": "浏览", "max_steps": 1}, bus)
+    session.history.append({"kind": "back"})
+    calls = []
+
+    async def predict(profile, tier, goal, history, *args):
+        calls.append((goal, history.copy()))
+        if len(calls) == 1:
+            bus.submit(ControlEvent("SpeechStarted"))
+            await asyncio.sleep(30)
+        if len(calls) == 2:
+            return {"kind": "tap", "points": [10, 10]}
+        return {"kind": "finish", "text": "done"}
+
+    client.predict.side_effect = predict
+
+    async def exercise():
+        task = asyncio.create_task(session.run())
+        while (await events.get()).kind != "VoiceHeld":
+            pass
+        bus.submit(ControlEvent("VoiceTranscriptChunk", "问一下现在是什么页面"))
+        while (await events.get()).kind != "VoiceAnswer":
+            pass
+        assert not task.done()
+        bus.submit(ControlEvent("VoiceTranscriptChunk", "继续。"))
+        return await task
+
+    assert asyncio.run(asyncio.wait_for(exercise(), 2))["status"] == "completed"
+    assert calls[0] == calls[2] == ("浏览", [{"kind": "back"}])
+    assert calls[1][1] == []
+    device.backend.act.assert_not_called()
+
+
+def test_duplex_cancels_on_screen_change(rig):
+    device, config = rig
+    cancelled = []
+
+    async def predict(*args):
+        if not cancelled:
+            device.frame.return_value = Image.new("RGB", (100, 200), "black")
+            try:
+                await asyncio.sleep(30)
+            finally:
+                cancelled.append(True)
+        return {"kind": "finish", "text": "new"}
+
+    client.predict.side_effect = predict
+    result = cli.execute("run", goal="浏览", duplex=True)
+    assert result["summary"] == "new" and cancelled == [True]
+    assert result["duplex"]["stale"] == 1
+    device.backend.act.assert_not_called()
+
+
+@pytest.mark.parametrize("change", ["none", "shift", "red", "timeout", "override"])
+def test_duplex_revalidates_before_reuse(rig, change):
+    import threading
+
+    device, config = rig
+    controls = Controls(device, config)
+    controls.inject = Mock()
+    bus = EventBus()
+    started = threading.Event()
+    session = Session(store.new_id(), controls, config, {"goal": "打开蓝牙", "duplex": True}, bus)
+
+    def wait(*args, on_stable):
+        on_stable()
+        assert started.wait(2)
+        if change == "override":
+            bus.submit(ControlEvent("StepOverride", "新任务"))
+        if change in {"shift", "red"}:
+            device.frame.return_value = Image.new("RGB", (100, 200), "black")
+            if change == "red":
+                ocr.read.return_value = [dict(text="密码", bounds=[1, 1, 5, 5])]
+        return device.frame(), change != "timeout"
+
+    controls.watcher.wait = wait
+
+    async def predict(*args):
+        if not started.is_set():
+            started.set()
+            return {"kind": "finish", "text": "early"}
+        return {"kind": "finish", "text": "fresh"}
+
+    client.predict.side_effect = predict
+    result = asyncio.run(asyncio.wait_for(session.run(), 3))
+    assert result["duplex"]["attempted"] == 1
+    assert result["duplex"]["reused"] == int(change == "none")
+    if change == "red":
+        assert result["status"] == "paused_takeover"
+    else:
+        assert result["summary"] == ("early" if change == "none" else "fresh")
+    controls.inject.assert_called_once()
+
+
+def test_negative_budget_never_executes(rig):
+    device, config = rig
+    session = Session(store.new_id(), Controls(device, config), config,
+                      {"goal": "浏览", "max_steps": -1, "duplex": True})
+    assert asyncio.run(session.run())["status"] == "max_steps"
+    device.frame.assert_not_called()
+
+
+def test_no_second_prefetch_after_miss(rig):
+    device, config = rig
+    controls = Controls(device, config)
+    controls.watcher.wait = Mock(return_value=(device.frame(), True))
+    session = Session(store.new_id(), controls, config, {"goal": "浏览", "duplex": True})
+    session.metrics["attempted"] = 1
+    asyncio.run(session.settle(device.frame(), None, {"kind": "tap"}, True))
+    assert "on_stable" not in controls.watcher.wait.call_args.kwargs
+    client.predict.assert_not_awaited()

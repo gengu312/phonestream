@@ -207,10 +207,13 @@ class AsyncSessionManager:
         run.bus.submit(ControlEvent("StepOverride" if goal else "UserInterrupt", goal or ""))
         return {"status": "completed", "session_id": sid, "summary": "Override queued" if goal else "Interrupt queued"}
 
-    def voice(self, sid: str, transcript: str) -> dict:
+    def voice(self, sid: str, transcript: str, started: bool = False) -> dict:
         run = self.runs.get(sid)
         if not run or run.status != "running":
             raise ValueError("Session is not running")
+        if started:
+            run.bus.submit(ControlEvent("SpeechStarted"))
+            return {"status": "completed", "session_id": sid, "summary": "Hold queued"}
         text = transcript.strip()
         if not text:
             raise ValueError("Empty voice transcript")
@@ -504,6 +507,7 @@ class LoopbackEventServer:
                     "no_deeplink": bool(body.get("no_deeplink", False)),
                     "allow_cloud_sensitive": bool(body.get("allow_cloud_sensitive", False)),
                     "auto_confirm": bool(body.get("auto_confirm", False)),
+                    "duplex": body.get("duplex") is True,
                     "guide_only": bool(body.get("guide_only", False)),
                     "touch_takeover": bool(body.get("touch_takeover", False)),
                 }
@@ -528,7 +532,9 @@ class LoopbackEventServer:
                     await self._send_json(writer, 200, "OK", self.manager.override(sid, body.get("goal")))
                 elif len(segments) == 2 and segments[1] == "voice" and method == "POST":
                     await self._send_json(
-                        writer, 200, "OK", self.manager.voice(sid, str(body.get("transcript") or ""))
+                        writer, 200, "OK", self.manager.voice(
+                            sid, str(body.get("transcript") or ""), body.get("started") is True
+                        )
                     )
                 elif len(segments) == 2 and segments[1] == "resume" and method == "POST":
                     resumed_sid = await self.manager.resume(sid, bool(body.get("auto_confirm", False)))

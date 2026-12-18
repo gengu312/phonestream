@@ -88,6 +88,13 @@ class EnergyVAD:
         self._silent = 0
         self._buf: list[bytes] = []
 
+    def buffered_pcm(self):
+        return b"".join(self._buf)
+
+    @property
+    def speech_detected(self):
+        return self._active and self._voiced >= self.min_speech_frames
+
     def observe_noise(self, level: float) -> None:
         """Track the lower quartile of the last second of idle audio."""
         self._noise.append(level)
@@ -262,12 +269,23 @@ class VoiceBridge:
         resp.raise_for_status()
         return resp.json().get("active_session")
 
-    def push(self, transcript: str) -> dict:
+    def hold(self) -> str | None:
+        with httpx.Client(timeout=2, trust_env=False, transport=self.transport) as client:
+            sid = self.resolve_session(client)
+            if sid:
+                response = client.post(
+                    f"{self.base_url}/sessions/{sid}/voice",
+                    headers=self.headers, json={"started": True},
+                )
+                response.raise_for_status()
+            return sid
+
+    def push(self, transcript: str, sid: str | None = None) -> dict:
         text = transcript.strip()
         if not text:
             return {"status": "skipped", "reason": "empty transcript"}
         with httpx.Client(timeout=10, trust_env=False, transport=self.transport) as client:
-            sid = self.resolve_session(client)
+            sid = sid or self.resolve_session(client)
             if not sid:
                 return {"status": "skipped", "reason": "no active session", "transcript": text}
             if self.stop_words and is_stop_command(text):
@@ -314,6 +332,7 @@ def run_mic_loop(
     transcriber,
     vad: EnergyVAD,
     emit: Callable[[dict], None],
+    realtime=None,
 ):
     try:
         import sounddevice as sd
@@ -340,13 +359,27 @@ def run_mic_loop(
             "status": "listening", "sample_rate": vad.sample_rate,
             "threshold": vad.threshold, "adaptive": vad.adaptive,
         })
+        holding = False
+        sid = None
         while True:
             data, _ = stream.read(blocksize)
             wav_bytes = vad.feed(bytes(data))
+            if vad.speech_detected and not holding:
+                sid = bridge.hold()
+                holding = True
+                if sid and realtime:
+                    answer = realtime(stream, vad, bridge, sid)
+                    emit({"status": "held", "answer": answer})
+                    holding = False
+                    continue
             if wav_bytes:
-                text = transcriber.transcribe(wav_bytes)
-                if text:
-                    emit(bridge.push(text))
+                holding = False
+                if sid:
+                    text = transcriber.transcribe(wav_bytes)
+                    if text.strip():
+                        emit(bridge.push(text, sid))
+                    else:
+                        emit({"status": "held", "reason": "empty transcript; say continue"})
 
 
 def run_cli(
@@ -363,6 +396,7 @@ def run_cli(
     use_stdin: bool = False,
     vad_threshold: float | None = None,
     stop_words: bool = True,
+    realtime_port: int | None = None,
 ) -> int:
     resolved_token = token or os.getenv("PHONESTREAM_SERVER_TOKEN", "")
     if not resolved_token:
@@ -380,6 +414,16 @@ def run_cli(
 
     bridge = VoiceBridge(url, resolved_token, session_id=session_id, stop_words=stop_words)
     try:
+        if realtime_port is not None:
+            from functools import partial
+
+            from .realtime import ask
+
+            if use_stdin or wav_path or not 1 <= realtime_port <= 65535 or model == "small":
+                raise ValueError("Realtime Q&A needs microphone, --model and a valid local port")
+            run_mic_loop(bridge, None, EnergyVAD(sample_rate=24000), emit,
+                         realtime=partial(ask, port=realtime_port, model=model))
+            return 0
         if use_stdin:
             for line in sys.stdin:
                 text = line.strip()

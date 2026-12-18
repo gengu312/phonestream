@@ -224,3 +224,42 @@ def test_mic_calibrates_before_listening_in_noisy_room(monkeypatch):
         voice.run_mic_loop(Mock(), Mock(), vad, events.append)
     assert events[0]["threshold"] == vad.threshold == 2.5 * 800 / 32768
     assert events[0]["adaptive"] is True
+
+
+def test_mic_holds_before_transcription_and_pins_session(monkeypatch):
+    vad = voice.EnergyVAD(threshold=0.01, min_speech_ms=60, silence_ms=60)
+    samples = iter([8000, 8000, 8000, 0, 0])
+    order = []
+    bridge = Mock()
+    bridge.hold.side_effect = lambda: order.append("hold") or "ps_original"
+    transcriber = Mock()
+    transcriber.transcribe.side_effect = lambda _: order.append("asr") or "继续"
+    stream = Mock()
+    stream.read.side_effect = lambda n: (_tone_pcm(next(samples), n), False)
+    monkeypatch.setitem(sys.modules, "sounddevice", Mock(RawInputStream=lambda **kw: nullcontext(stream)))
+    try:
+        voice.run_mic_loop(bridge, transcriber, vad, lambda _: None)
+    except StopIteration:
+        pass
+    assert order == ["hold", "asr"]
+    bridge.push.assert_called_once_with("继续", "ps_original")
+
+
+def test_realtime_audio_and_image_are_question_only():
+    from phonestream.realtime import exchange
+
+    vad = voice.EnergyVAD(sample_rate=24000, threshold=0.01, min_speech_ms=60, silence_ms=60)
+    for _ in range(2):
+        vad.feed(_tone_pcm(8000, 720))
+    stream = Mock()
+    stream.read.return_value = (_tone_pcm(0, 720), False)
+    ws = Mock()
+    ws.recv.return_value = json.dumps({"type": "response.done", "response": {
+        "status": "completed", "output": [{"content": [{"type": "output_text", "text": "点击"}]}]
+    }})
+    assert exchange(ws, b"test", stream, vad, "test-model") == "点击"
+    events = [json.loads(call.args[0]) for call in ws.send.call_args_list]
+    assert events[1]["item"]["content"][0]["type"] == "input_image"
+    assert [e["type"] for e in events[2:]] == ["input_audio_buffer.append"] * 3 + [
+        "input_audio_buffer.commit", "response.create"
+    ]

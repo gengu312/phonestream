@@ -12,6 +12,7 @@ class ControlEvent:
         "HumanTouchTakeover",
         "TakeoverResolved",
         "VoiceTranscriptChunk",
+        "SpeechStarted",
     ]
     text: str = ""
 
@@ -21,6 +22,9 @@ class StreamEvent:
     kind: Literal[
         "FrameUpdated",
         "IdleDetected",
+        "VoiceHeld",
+        "VoiceAnswer",
+        "PlanDiscarded",
         "ActionPlanned",
         "GuideAnnotation",
         "ActionExecuted",
