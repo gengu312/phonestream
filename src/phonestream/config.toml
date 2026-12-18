@@ -71,3 +71,14 @@ model = "pplx-decider-flash-v1.3"
 api_key = "${PERPLEXITY_API_KEY}"
 images = false
 is_local = false
+
+# Optional OpenAI-compatible fast JSON Tier 1.5 profile (opt-in via [decision].profile)
+[decision_profiles.openai_fast]
+adapter = "openai_json"
+base_url = "http://127.0.0.1:3425/v1"
+model = "deepseek-flash"
+api_key = "${MAGPIE_API_KEY}"
+images = false
+is_local = false
+timeout_ms = 1200
+max_tokens = 256

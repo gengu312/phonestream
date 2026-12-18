@@ -1,5 +1,7 @@
+import asyncio
 import base64
 import json
+from weakref import WeakKeyDictionary
 
 import httpx
 from PIL import ImageDraw
@@ -9,6 +11,17 @@ from phonestream.core.actions import center
 from phonestream.transport.device import jpeg, scaled
 
 from .adapters import parse
+
+_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+
+
+def _http_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    client = _CLIENTS.get(loop)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=75, trust_env=False)
+        _CLIENTS[loop] = client
+    return client
 
 
 def annotate(image, items, size):
@@ -70,7 +83,9 @@ async def predict(profile, tier, goal, history, image, items, general):
             else "1000",
         )
     )
-    encoded = base64.b64encode(jpeg(view, general["jpeg_quality"])).decode()
+    encoded = base64.b64encode(
+        jpeg(view, profile.get("jpeg_quality", general["jpeg_quality"]))
+    ).decode()
     messages = [
         {"role": "system", "content": instruction(adapter, coords, som)},
         {
@@ -86,20 +101,23 @@ async def predict(profile, tier, goal, history, image, items, general):
             ],
         },
     ]
-    async with httpx.AsyncClient(timeout=75, trust_env=False) as client:
-        response = await client.post(
-            profile["base_url"].rstrip("/") + "/chat/completions",
-            headers=headers(profile),
-            json={
-                "model": model,
-                "messages": messages,
-                "temperature": 0,
-                "max_tokens": 1024,
-                "stream": False,
-            },
-        )
-        response.raise_for_status()
-        message = response.json()["choices"][0]["message"]
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0,
+        "max_tokens": int(profile.get("max_tokens", 512)),
+        "stream": False,
+    }
+    if isinstance(profile.get("extra_body"), dict):
+        payload.update(profile["extra_body"])
+    client = _http_client()
+    response = await client.post(
+        profile["base_url"].rstrip("/") + "/chat/completions",
+        headers=headers(profile),
+        json=payload,
+    )
+    response.raise_for_status()
+    message = response.json()["choices"][0]["message"]
     raw = message.get("content") or message.get("reasoning_content") or ""
     try:
         return parse(raw, adapter, view.size, image.size, marks, coords)

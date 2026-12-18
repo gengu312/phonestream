@@ -105,14 +105,14 @@ pstream bench --json
 # Start the stdio MCP server
 pstream mcp
 
-# Optional advanced mode: loopback HTTP/SSE event server + zero-drift Live HUD (/ui)
-pstream serve [--port 8765] [--open]
+# Optional advanced mode: loopback HTTP/SSE + 10-15fps MJPEG live HUD (/ui)
+pstream serve [--port 8765] [--device <serial>] [--open]
 ```
 
 > **Optional Interactive Extensions (Opt-In) / 可选进阶交互能力（默认关闭，零侵入原有功能）**:
 > - `--guide-only`: Plans actions and emits target coordinates (`GuideAnnotation`) without injecting any touch/input into the phone.
 > - `--touch-takeover`: Watches physical touchscreen `/dev/input/eventX` (`adb shell getevent`) and immediately pauses (`paused_takeover`) whenever a human finger touches the screen.
-> - `pstream serve [--open]` & async MCP (`phone_start_run` / `phone_session_status`): Streams live `EventBus` events over loopback SSE (`127.0.0.1` + per-run bearer token), serves a self-contained offline SVG overlay HUD at `/ui` (live frame + click rings + swipe trajectories + yellow/red buttons + voice/text override bar), and exposes `POST /sessions/{id}/voice` for external voice frontends.
+> - `pstream serve [--open]` & async MCP (`phone_start_run` / `phone_session_status`): Streams live `EventBus` events over loopback SSE (`127.0.0.1` + per-run bearer token), serves a 10–15fps `multipart/x-mixed-replace` **MJPEG live stream** (`/stream.mjpg` idle preview & `/sessions/{id}/stream.mjpg` reusing `ScrcpyTransport` in-memory frames), renders a self-contained offline zero-drift SVG overlay HUD at `/ui` (click rings, animated swipe trajectories, yellow/red buttons, voice/text override bar), and exposes `POST /sessions/{id}/voice` for external voice frontends.
 
 ---
 
@@ -138,7 +138,7 @@ local_fallback_profile = "local"
 # Tier 1.5 optional System One decision layer (after OCR, before VLM).
 # Leave profile = "" to skip automatically.
 enabled = "auto"
-profile = ""                      # opt-in: laya | jev | decider | decider_flash
+profile = ""                      # opt-in: laya | jev | decider | decider_flash | openai_fast
 timeout_ms = 350
 ```
 
@@ -175,6 +175,8 @@ See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider th
 | 1. System Settings (Bluetooth) / 系统设置蓝牙 | `30.67 s` (100%) | **`12.85 s`** (`deeplink: 1`, 100%) | **`7.65 s`** (structured JSON, 100%) | Local **-58.1%** / Cloud **-75.1% (4.0×)** |
 | 2. WeChat Chinese Search / 微信中文搜索 | `44.41 s` (100%) | **`18.00 s`** (0 replans, IME restored, 100%) | Auto-locked to local (`18.00 s`, Q4 privacy) | Local **-59.5% (2.47×)** |
 | 3. E-commerce Search & Price / 电商搜词看价 | `43.50 s` (`¥114.95`, 100%) | **`41.54 s`** (`¥114.95`, 100%) | **`24.89 s`** (`¥114.95` JSON, 100%) | Local **-4.5%** / Cloud **-42.8% (2.2×/step)** |
+
+> **M6.2 Single-Step Speedup Highlights / 单步提速实测亮点**：With `FrameDiffWatcher.same_frame` post-plan OCR bypass (-360–400 ms/step), persistent HTTP keep-alive pooling, optional Tier 1.5 `openai_fast` (`deepseek-flash`), and Tier 2 Fast VLM (`doubao-seed-2-1-lite`, `thinking: disabled`), single-step planning on real `720×1568` Xiaomi frames dropped from `5.0–9.2 s` down to **`0.36–0.49 s`** (Tier 1.5 hits) and **`1.40–2.68 s`** (Tier 2 Fast VLM). Full breakdown in [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
 ---
 

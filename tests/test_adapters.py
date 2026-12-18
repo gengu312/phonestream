@@ -290,9 +290,16 @@ def test_generic_openai_pixel_and_marks():
         "uncertain": True,
     }
 
-    # Override coordinates to 1000
+    # Override coordinates to 1000 (including string-encoded numeric coordinates)
     assert parse(
         '{"action": "tap", "x": 500, "y": 500}', "generic_openai", IMG, FRAME, coordinates="1000"
+    ) == {"kind": "tap", "points": [540, 1200]}
+    assert parse(
+        '{"action": "tap", "x": "500", "y": "500"}',
+        "generic_openai",
+        IMG,
+        FRAME,
+        coordinates="1000",
     ) == {"kind": "tap", "points": [540, 1200]}
 
 

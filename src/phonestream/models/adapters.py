@@ -70,9 +70,17 @@ def _validate_size(size: tuple[int, int], name: str) -> tuple[int, int]:
 
 
 def _to_number(value: Any, label: str = "coordinate") -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool):
         raise ValueError(f"Invalid {label}: {value!r}")
-    num = float(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not re.fullmatch(r"-?\d+(?:\.\d+)?", stripped):
+            raise ValueError(f"Invalid {label}: {value!r}")
+        num = float(stripped)
+    elif isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        raise ValueError(f"Invalid {label}: {value!r}")
     if not math.isfinite(num):
         raise ValueError(f"Non-finite {label}: {value!r}")
     return num

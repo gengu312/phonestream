@@ -212,3 +212,28 @@ def test_links_and_goal_red():
     assert classify({"kind": "tap", "points": [10, 20]}, [dict(text="开启蓝牙", bounds=[0, 0, 40, 20])]) == "yellow"
     assert classify({"kind": "type", "text": "天气"}, [dict(text="可按住提问 找人或发消息", bounds=[0, 0, 40, 20])]) == "green"
     assert classify({"kind": "type", "text": "你好"}, [dict(text="发消息", bounds=[0, 0, 40, 20])]) == "yellow"
+
+
+def test_post_plan_skips_redundant_ocr_when_frame_unchanged_and_rechecks_when_changed(rig):
+    device, config = rig
+    img1 = Image.new("RGB", (100, 200), "white")
+    img2 = Image.new("RGB", (100, 200), "white")
+    # Unchanged frame: 1st observe + post-action observe = 2 OCR calls (not 3!)
+    device.frame.side_effect = [img1, img2, img2]
+    client.predict.side_effect = [{"kind": "tap", "points": [10, 20]}, {"kind": "finish", "text": "ok"}]
+    res = cli.execute("run", goal="测试快路径", max_steps=2)
+    assert res["status"] == "completed"
+    assert ocr.read.call_count == 2
+
+    # Changed frame during VLM planning triggers fresh OCR and red-guard interception
+    ocr.read.reset_mock()
+    changed = Image.new("RGB", (100, 200), "black")
+    device.frame.side_effect = [img1, changed]
+    ocr.read.side_effect = [
+        [dict(text="搜索", bounds=[5, 20, 35, 40])],
+        [dict(text="支付确认", bounds=[5, 20, 35, 40])],
+    ]
+    client.predict.side_effect = [{"kind": "tap", "points": [10, 20]}]
+    blocked = cli.execute("run", goal="测试红屏突发", max_steps=2)
+    assert blocked["status"] == "paused_takeover"
+    assert ocr.read.call_count == 2

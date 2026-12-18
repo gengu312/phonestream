@@ -178,3 +178,59 @@ def test_timeout_degrades_to_none():
     cfg = _cfg(profile="laya", timeout_ms=20)
     with _patch_client(httpx.MockTransport(slow)):
         assert asyncio.run(decide(cfg, Privacy(cfg), "task", "com.demo", [], [], IMG)) is None
+
+
+def test_openai_json_decision_adapter_and_privacy_lock():
+    cfg = _cfg(profile="fast_json", policy="enforce_local")
+    cfg["decision_profiles"]["fast_json"] = {
+        "adapter": "openai_json",
+        "base_url": "http://127.0.0.1:3425/v1",
+        "model": "deepseek-flash",
+        "api_key": "",
+        "is_local": False,
+        "timeout_ms": 1200,
+    }
+    items = [{"text": "蓝牙", "bounds": [100, 200, 300, 400]}]
+    seen = []
+
+    def make_transport(content: str):
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((str(request.url), json.loads(request.content)))
+            return httpx.Response(
+                200,
+                json={"choices": [{"message": {"content": content}}]},
+            )
+
+        return httpx.MockTransport(handler)
+
+    # 1. Tap OCR candidate with high confidence
+    with _patch_client(
+        make_transport('{"safety_red":0.0,"goal_done":0.0,"choice":"e0","confidence":0.95}')
+    ):
+        out = asyncio.run(decide(cfg, Privacy(cfg), "点蓝牙", "com.android.settings", [], items, IMG))
+    assert out == {"kind": "tap", "points": [200, 300], "label": "蓝牙"}
+    assert seen[-1][0] == "http://127.0.0.1:3425/v1/chat/completions"
+
+    # 2. Goal done carries concise summary
+    with _patch_client(
+        make_transport(
+            '{"safety_red":0.0,"goal_done":0.96,"choice":"need_vision","confidence":0.0,"summary":"蓝牙已开启"}'
+        )
+    ):
+        done = asyncio.run(
+            decide(cfg, Privacy(cfg), "查看蓝牙状态", "com.android.settings", [], items, IMG)
+        )
+    assert done["kind"] == "finish" and done["text"] == "蓝牙已开启"
+
+    # 3. Safety red overrides even if choice is malformed
+    with _patch_client(make_transport('{"safety_red":0.88,"choice":123}')):
+        red = asyncio.run(decide(cfg, Privacy(cfg), "付款", "com.demo", [], items, IMG))
+    assert red == {"kind": "takeover", "text": "System One safety alert"}
+
+    # 4. Q4 privacy lock STILL blocks port 3425 gateway for WeChat
+    before = len(seen)
+    with _patch_client(
+        make_transport('{"safety_red":0.0,"goal_done":0.0,"choice":"e0","confidence":0.99}')
+    ):
+        blocked = asyncio.run(decide(cfg, Privacy(cfg), "发消息", "com.tencent.mm", [], items, IMG))
+    assert blocked is None and len(seen) == before

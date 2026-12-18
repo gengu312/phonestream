@@ -13,6 +13,7 @@ from phonestream.models import client, decision
 from phonestream.perception import ocr
 from phonestream.router.policy import Privacy, Router
 from phonestream.router.registry import DeepLinkRegistry
+from phonestream.transport.device import FrameDiffWatcher
 
 from .events import ControlEvent, EventBus
 from .guard import classify
@@ -119,8 +120,10 @@ class Session:
                     await task
 
     async def observe(self):
-        package = await asyncio.to_thread(self.device.focus)
-        image = await asyncio.to_thread(self.device.frame)
+        package, image = await asyncio.gather(
+            asyncio.to_thread(self.device.focus),
+            asyncio.to_thread(self.device.frame),
+        )
         self.privacy.observe(package, self.goal)
         self.image = image
         self.bus.publish(
@@ -236,6 +239,7 @@ class Session:
         if classify({"kind": "observe"}, items, "" if self.resolved else self.goal) == "red":
             self.pending = None
             return self.finish("paused_takeover", "Sensitive goal or screen")
+        plan_start = time.monotonic()
         if self.pending:
             if (
                 self.pending["package"] != package
@@ -249,6 +253,7 @@ class Session:
             self.pending = None
         else:
             route, action = await self.plan(package, image, items)
+        plan_ms = round((time.monotonic() - plan_start) * 1000)
         self.control()
         risk = classify(action, items, self.goal)
         self.counts[route] += 1
@@ -266,7 +271,9 @@ class Session:
         if action["kind"] == "takeover":
             return self.finish("paused_takeover", "Model requested manual takeover")
         if action["kind"] == "finish" and not action.get("uncertain"):
-            self.timings.append(dict(route=route, ms=round((time.monotonic() - start) * 1000)))
+            self.timings.append(
+                dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms)
+            )
             data = action.get("data", {})
             return self.finish(
                 "failed" if data.get("status") in {"failed", "failure"} else "completed",
@@ -274,7 +281,9 @@ class Session:
                 data,
             )
         if self.options.get("guide_only"):
-            self.timings.append(dict(route=route, ms=round((time.monotonic() - start) * 1000)))
+            self.timings.append(
+                dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms)
+            )
             guide_data = dict(
                 guide_only=True,
                 route=route,
@@ -292,27 +301,35 @@ class Session:
         if action.get("uncertain"):
             action = {"kind": "wait", "uncertain": True}
         if route.startswith("vlm") or route == "decision_fast":
-            current, fresh, labels, state = await self.observe()
-            if classify({"kind": "observe"}, labels) == "red":
-                return self.finish("paused_takeover", "Sensitive screen changed during planning")
-            target_changed = False
-            if action.get("kind") == "tap" and action.get("label"):
-                old_boxes = [i["bounds"] for i in items if i["text"] == action["label"]]
-                new_boxes = [i["bounds"] for i in labels if i["text"] == action["label"]]
-                target_changed = len(old_boxes) != len(new_boxes) or any(
-                    abs(a - b) > 16
-                    for ob, nb in zip(old_boxes, new_boxes)
-                    for a, b in zip(ob, nb)
-                )
-            if (
-                current != package
-                or fresh.size != image.size
-                or before.drifted(state)
-                or target_changed
-            ):
-                self._cached_obs = (current, fresh, labels, state)
+            current, fresh = await asyncio.gather(
+                asyncio.to_thread(self.device.focus),
+                asyncio.to_thread(self.device.frame),
+            )
+            self.privacy.observe(current)
+            if current != package or fresh.size != image.size:
+                labels = await asyncio.to_thread(ocr.read, fresh)
+                if classify({"kind": "observe"}, labels) == "red":
+                    return self.finish("paused_takeover", "Sensitive screen changed during planning")
+                self._cached_obs = (current, fresh, labels, self.encoder.encode(fresh, labels))
                 raise Replan
-            image, items = fresh, labels
+            if not FrameDiffWatcher.same_frame(image, fresh):
+                labels = await asyncio.to_thread(ocr.read, fresh)
+                if classify({"kind": "observe"}, labels) == "red":
+                    return self.finish("paused_takeover", "Sensitive screen changed during planning")
+                state = self.encoder.encode(fresh, labels)
+                target_changed = False
+                if action.get("kind") == "tap" and action.get("label"):
+                    old_boxes = [i["bounds"] for i in items if i["text"] == action["label"]]
+                    new_boxes = [i["bounds"] for i in labels if i["text"] == action["label"]]
+                    target_changed = len(old_boxes) != len(new_boxes) or any(
+                        abs(a - b) > 16
+                        for ob, nb in zip(old_boxes, new_boxes)
+                        for a, b in zip(ob, nb)
+                    )
+                if before.drifted(state) or target_changed:
+                    self._cached_obs = (current, fresh, labels, state)
+                    raise Replan
+                image, items = fresh, labels
         self.control()
         if action.get("data", {}).get("gesture") or (
             action["kind"] == "type" and action.get("points")
@@ -348,7 +365,9 @@ class Session:
             return self.finish("paused_takeover", "Sensitive screen after action")
         self._cached_obs = (next_pkg, next_img, next_items, after)
         self.router.update(before, action, after)
-        self.timings.append(dict(route=route, ms=round((time.monotonic() - start) * 1000)))
+        self.timings.append(
+            dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms)
+        )
         if self.hook:
             self.hook.record(
                 before,

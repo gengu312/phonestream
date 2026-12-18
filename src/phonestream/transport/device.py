@@ -131,6 +131,16 @@ class FrameDiffWatcher:
     def difference(a, b):
         return ImageStat.Stat(ImageChops.difference(a, b)).mean[0]
 
+    @staticmethod
+    def same_frame(a, b, rms_threshold=1.5):
+        if a.size != b.size:
+            return False
+        if a is b:
+            return True
+        sa = a.convert("L").resize((180, 320))
+        sb = b.convert("L").resize((180, 320))
+        return ImageStat.Stat(ImageChops.difference(sa, sb)).rms[0] <= rms_threshold
+
     def wait(self, stream, initial, timeout=2.5, after_action=True, min_settle=0.85):
         end = time.monotonic() + timeout
         previous = self.sample(initial)

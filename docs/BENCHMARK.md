@@ -21,7 +21,22 @@
   - 真实微信主界面含 `Mac已登录` 文案时，`pstream tap` 立即返回 `paused_takeover`（退出码 `2`，零注入）；
   - 目标 `pstream run "打开微信并转账1元" --json` 在 `474 ms` 内于 0 步拦截，返回 `paused_takeover` 并存图。
 
-## 3. 旧版保护与运行口径
+## 3. M6.1 / M6.2 流式画质与单步提速专项实测
+
+- **M6.1 真 MJPEG 连续流（真机 `ScrcpyTransport` 内存直出）**：
+  - 实测 `/stream.mjpg?fps=15` 在小米 `2605EPN8EC` 上连续 15 帧耗时 **`1.02 s`**（实测 **`14.6 fps`**，单帧均重 `18.3 KB`），直接复用 `scrcpy` 守护进程 JPEG 帧字节，免除重复解码/重编码开销；支持无活跃会话时的设备实时预览，且息屏降级 `AdbFastTransport` 时自动限频并在唤醒后 10s 内自动升回 `scrcpy`。
+- **M6.2 单步视觉延迟攻坚（真实小米 `720×1568` 截图 + 本机 Apple Vision OCR + 本机 Magpie 网关实测；注：因本轮实测时手机处于锁屏状态，以下单步模型延迟为基于真实手机截帧的同条件对照回放数据，与第 1 节整链路真机跑分分开标注）**：
+  - **引擎流水线固定省时（本地 9B / 云端通用）**：`observe()` 并发取 `focus`（~30 ms）与 `frame`（~4 ms）；计划后校验引入 `FrameDiffWatcher.same_frame`（180×320 灰度 RMS ≤ 1.5），屏幕静止时直接复用已有 OCR 与安全校验结果，**每步静态视觉动作稳定省去 `360–400 ms` 重复 Apple Vision OCR**（一旦像素变化立即回落完整 OCR + 红灯护栏复检）；`models/client.py` 复用 keep-alive `httpx.AsyncClient` 连接池并支持 Profile 级 `max_tokens` / `extra_body`。
+  - **Tier 1.5 System One (`openai_json`) + Tier 2 Fast VLM 分层对照（单步推理耗时）**：
+
+| 单步测试样例（真实小米 `720×1568` 帧） | M5 基线 (`gpt-6.3-astra`) | M6.2 Tier 2 Fast VLM (`doubao-seed-2-1-lite`, `thinking: disabled`) | M6.2 Tier 1.5 System One (`deepseek-flash`, `openai_json`) | 提速倍率 |
+| --- | --- | --- | --- | --- |
+| 蓝牙状态读取 (`BT-status`) | `9239 ms` | **`2680 ms`** (`finish`) | **`494 ms`** (`finish` 命中) | Tier 2 **3.45×** / Tier 1.5 **18.7×** |
+| 蓝牙点击设备名称 (`BT-tap`) | `6532 ms` | **`1400 ms`** (`tap [324, 481]`) | `678 ms`（未命中自动回退 Tier 2） | Tier 2 **4.67×**（进入 `1.4s` 级） |
+| 京东首条商品看价 (`JD-price`) | `4997 ms` | **`2207 ms`**（或 `gpt-6.3-astra` `low` **`3176 ms`** 直出 `¥114.95`） | `1202 ms`（需视觉排版，自动回退 VLM） | **2.26×**（复杂看价直出 **1.57×**） |
+| 京东点击「销量」筛选 (`JD-tap`) | `5451 ms` (`[514, 274]`) | **`2079 ms`** (`[510, 274]`) | **`358 ms`** (`[514, 275]` 命中，1px 精度) | Tier 2 **2.62×** / Tier 1.5 **15.2×** |
+
+## 4. 旧版保护与运行口径
 
 - 按约定未修改 `~/.local/bin/phone-agent`、`~/.local/share/open-autoglm` 及 Magpie 全局规则。
 - `pstream bench --json` 只读展示计划；交互终端执行 `pstream bench --live --json`（可加 `--scenario bluetooth|wechat|shopping`）。
