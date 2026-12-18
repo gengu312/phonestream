@@ -192,5 +192,122 @@ def test_cli_parser_accepts_optional_m51_flags():
     args = p.parse_args(["run", "测试", "--guide-only", "--touch-takeover", "--json"])
     assert args.guide_only is True
     assert args.touch_takeover is True
-    srv_args = p.parse_args(["serve", "--port", "9001", "--open"])
-    assert srv_args.command == "serve" and srv_args.port == 9001 and srv_args.open is True
+    srv_args = p.parse_args(["serve", "--port", "9001", "--open", "--device", "dev123"])
+    assert (
+        srv_args.command == "serve"
+        and srv_args.port == 9001
+        and srv_args.open is True
+        and srv_args.device == "dev123"
+    )
+
+
+def _extract_mjpeg_frames(payload: bytes, boundary: bytes = b"--phonestreamframe") -> list[bytes]:
+    frames = []
+    for part in payload.split(boundary)[1:]:
+        sep = part.find(b"\r\n\r\n")
+        if sep == -1:
+            continue
+        body = part[sep + 4 :].rstrip(b"\r\n")
+        if body:
+            frames.append(body)
+    return frames
+
+
+def test_mjpeg_idle_preview_and_session_stream(monkeypatch, tmp_path):
+    monkeypatch.setattr(store, "STATE", tmp_path)
+    config = load(tmp_path / "empty")
+    device = Mock()
+    device.adb.serial = "fake"
+    device.backend = Mock()
+    device.focus.return_value = "com.example.app"
+    colors = ["white", "red", "blue", "green"]
+    counter = {"n": 0}
+
+    def next_img():
+        c = colors[counter["n"] % len(colors)]
+        counter["n"] += 1
+        return Image.new("RGB", (100, 200), c)
+
+    device.frame.side_effect = next_img
+    monkeypatch.setattr(server, "load", lambda: config)
+    monkeypatch.setattr(server, "Adb", lambda _: device.adb)
+    monkeypatch.setattr(server, "Device", lambda *args: device)
+    monkeypatch.setattr(server, "root_for", lambda _: tmp_path)
+    monkeypatch.setattr(ocr, "read", Mock(return_value=[dict(text="搜索", bounds=[5, 20, 35, 40])]))
+    monkeypatch.setattr(
+        client, "predict", AsyncMock(return_value={"kind": "tap", "points": [20, 30]})
+    )
+
+    async def exercise():
+        srv = server.LoopbackEventServer(token="secret-token")
+        port = await srv.start(0)
+        base = f"http://127.0.0.1:{port}"
+        try:
+            async with httpx.AsyncClient(trust_env=False) as http:
+                # 1. Idle preview without any active session
+                resp = await http.get(f"{base}/stream.mjpg?token=secret-token&fps=20&max_frames=3")
+                assert resp.status_code == 200
+                assert "multipart/x-mixed-replace" in resp.headers["content-type"]
+                assert "boundary=phonestreamframe" in resp.headers["content-type"]
+                frames = _extract_mjpeg_frames(resp.content)
+                assert len(frames) == 3
+                assert all(f[:2] == b"\xff\xd8" and f[-2:] == b"\xff\xd9" for f in frames)
+
+                # 2. Idle snapshot endpoint
+                snap = await http.get(f"{base}/frame.jpg?token=secret-token")
+                assert snap.status_code == 200
+                assert snap.headers["content-type"] == "image/jpeg"
+                assert snap.content[:2] == b"\xff\xd8"
+
+                # 3. Active / finished session MJPEG endpoint
+                started = await http.post(
+                    f"{base}/sessions",
+                    headers={"Authorization": "Bearer secret-token"},
+                    json={"goal": "点搜索", "guide_only": True},
+                )
+                sid = started.json()["session_id"]
+                sess_mjpg = await http.get(
+                    f"{base}/sessions/{sid}/stream.mjpg?token=secret-token&fps=20&max_frames=2"
+                )
+                assert sess_mjpg.status_code == 200
+                assert "multipart/x-mixed-replace" in sess_mjpg.headers["content-type"]
+                s_frames = _extract_mjpeg_frames(sess_mjpg.content)
+                assert 1 <= len(s_frames) <= 2
+                assert all(f[:2] == b"\xff\xd8" for f in s_frames)
+
+                # 4. HUD uses MJPEG endpoints rather than 800ms JPEG polling
+                ui = await http.get(f"{base}/ui?token=secret-token")
+                assert "/stream.mjpg" in ui.text
+                assert "setInterval(refreshFrame" not in ui.text
+        finally:
+            await srv.close()
+
+    asyncio.run(exercise())
+
+
+def test_frame_to_jpeg_uses_scrcpy_daemon_fast_path():
+    fake_jpeg = b"\xff\xd8fake-scrcpy-jpeg\xff\xd9"
+    backend = Mock(spec=server.daemon.Client)
+    backend.request.return_value = fake_jpeg
+    dev = Mock()
+    dev.backend = backend
+    assert server.frame_to_jpeg(dev) == fake_jpeg
+    dev.frame.assert_not_called()
+
+
+def test_mjpeg_preview_returns_503_when_no_device(monkeypatch):
+    monkeypatch.setattr(server, "load", lambda: {"general": {"transport": "auto"}})
+    monkeypatch.setattr(server, "Adb", Mock(side_effect=RuntimeError("No Android device")))
+
+    async def exercise():
+        srv = server.LoopbackEventServer(token="t")
+        port = await srv.start(0)
+        try:
+            async with httpx.AsyncClient(trust_env=False) as http:
+                r = await http.get(f"http://127.0.0.1:{port}/stream.mjpg?token=t&max_frames=1")
+                assert r.status_code == 503
+                assert "Device stream unavailable" in r.json()["error"]
+        finally:
+            await srv.close()
+
+    asyncio.run(exercise())

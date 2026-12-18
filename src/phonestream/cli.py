@@ -58,6 +58,7 @@ def parser():
     add("sessions")
     srv = sub.add_parser("serve", help="Start optional loopback HTTP/SSE event server")
     srv.add_argument("--port", type=int, default=8765)
+    srv.add_argument("--device", "-d", help="Default Android device serial for live preview")
     srv.add_argument("--open", action="store_true", help="Open the local HUD overlay page in browser")
     sub.add_parser("mcp", help="Start the stdio MCP server")
     return root
@@ -179,7 +180,7 @@ def main():
     if args["command"] == "serve":
         from .server import serve
 
-        serve(port=args["port"], open_ui=args["open"])
+        serve(port=args["port"], open_ui=args["open"], device=args.get("device"))
         return 0
     if args["command"] == "mcp":
         from .mcp_server import mcp

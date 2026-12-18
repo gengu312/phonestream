@@ -1,7 +1,9 @@
 """Self-contained offline HTML/SVG HUD served by `pstream serve` at `/ui`.
 
-Renders live PhoneStream frames with 1:1 aligned SVG target rings/trajectories,
-guardrail takeover/confirm controls, and a live StepOverride + voice input bar.
+Renders live PhoneStream MJPEG continuous video (10-15fps, including idle device
+preview without an active session) with 1:1 zero-drift aligned SVG target rings /
+swipe trajectories, guardrail takeover/confirm controls, and a live StepOverride +
+voice input bar.
 """
 
 HUD_HTML = """<!doctype html>
@@ -20,19 +22,37 @@ HUD_HTML = """<!doctype html>
   body {
     margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
     background: var(--bg); color: var(--text); display: grid;
-    grid-template-columns: minmax(300px, 420px) 1fr; height: 100vh; overflow: hidden;
+    grid-template-columns: minmax(300px, 440px) 1fr; height: 100vh; overflow: hidden;
   }
   .stage {
-    display: flex; align-items: center; justify-content: center; padding: 16px;
+    position: relative; display: flex; align-items: center; justify-content: center; padding: 16px;
     border-right: 1px solid var(--border); background: #0a0c10;
   }
+  .stream-pill {
+    position: absolute; top: 14px; left: 14px; z-index: 3;
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 600;
+    background: rgba(15, 17, 21, 0.82); border: 1px solid var(--border); color: var(--muted);
+    backdrop-filter: blur(6px);
+  }
+  .stream-pill .dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--muted);
+  }
+  .stream-pill.live { color: var(--green); border-color: rgba(34, 197, 94, 0.45); }
+  .stream-pill.live .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .stream-pill.offline { color: var(--red); border-color: rgba(239, 68, 68, 0.45); }
+  .stream-pill.offline .dot { background: var(--red); }
   .phone-wrap {
     position: relative; max-height: calc(100vh - 32px); max-width: 100%;
-    aspect-ratio: 9 / 19.5; border-radius: 18px; overflow: hidden;
+    height: calc(100vh - 32px); aspect-ratio: 9 / 19.5;
+    border-radius: 18px; overflow: hidden;
     border: 1px solid var(--border); background: #111;
     box-shadow: 0 18px 48px rgba(0, 0, 0, .55);
   }
-  #screen { width: 100%; height: 100%; object-fit: contain; display: block; }
+  #screen {
+    width: 100%; height: 100%; object-fit: contain; display: block;
+    user-select: none; -webkit-user-drag: none;
+  }
   #overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   .sidebar { display: flex; flex-direction: column; padding: 18px; gap: 14px; overflow: hidden; }
   .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -53,6 +73,7 @@ HUD_HTML = """<!doctype html>
     flex: 1; min-width: 160px; background: #0d1016; color: var(--text);
     border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px;
   }
+  select.fps-select { flex: 0 0 auto; min-width: 88px; }
   button {
     background: var(--accent); color: #fff; border: 0; border-radius: 8px;
     padding: 8px 12px; font-size: 13px; font-weight: 600; cursor: pointer;
@@ -72,22 +93,35 @@ HUD_HTML = """<!doctype html>
   .ev .k { color: var(--accent); font-weight: 600; margin-right: 6px; }
   @keyframes pulse {
     0% { r: 16; opacity: 1; }
-    100% { r: 44; opacity: 0; }
+    100% { r: 48; opacity: 0; }
+  }
+  @keyframes dashflow {
+    to { stroke-dashoffset: -28; }
   }
   .ring-pulse { animation: pulse 1.1s ease-out infinite; }
+  .swipe-flow { stroke-dasharray: 14 14; animation: dashflow 0.65s linear infinite; }
 </style>
 </head>
 <body>
   <div class="stage">
-    <div class="phone-wrap">
-      <img id="screen" alt="PhoneStream live frame" />
+    <div id="streamPill" class="stream-pill"><span class="dot"></span><span id="streamText">MJPEG 连接中…</span></div>
+    <div id="phoneWrap" class="phone-wrap">
+      <img id="screen" alt="PhoneStream live MJPEG stream" />
       <svg id="overlay" viewBox="0 0 720 1568" preserveAspectRatio="xMidYMid meet"></svg>
     </div>
   </div>
   <div class="sidebar">
     <div class="header">
       <strong>PhoneStream Live HUD</strong>
-      <span id="statusBadge" class="badge">idle</span>
+      <div class="row">
+        <select id="fpsSelect" class="fps-select" title="MJPEG 帧率">
+          <option value="10">10 fps</option>
+          <option value="12" selected>12 fps</option>
+          <option value="15">15 fps</option>
+        </select>
+        <button id="reconnectBtn" class="secondary" title="重连实时画面">重连画面</button>
+        <span id="statusBadge" class="badge">idle</span>
+      </div>
     </div>
 
     <div class="card">
@@ -128,7 +162,8 @@ HUD_HTML = """<!doctype html>
 <script>
 const token = new URLSearchParams(location.search).get("token") || "";
 const authHeaders = { "Authorization": "Bearer " + token, "Content-Type": "application/json" };
-let activeSid = null, es = null, frameTimer = null;
+let activeSid = null, es = null, retryTimer = null, streamMode = "preview";
+let lastFrameSize = null;
 
 const $ = (id) => document.getElementById(id);
 function setBadge(st) {
@@ -136,52 +171,125 @@ function setBadge(st) {
   b.textContent = st;
   b.className = "badge " + st;
 }
+function setStreamPill(cls, text) {
+  const pill = $("streamPill");
+  pill.className = "stream-pill " + cls;
+  $("streamText").textContent = text;
+}
 function addLog(kind, data) {
   const div = document.createElement("div");
   div.className = "ev";
-  div.innerHTML = `<span class="k">${kind}</span><span>${JSON.stringify(data)}</span>`;
+  const k = document.createElement("span");
+  k.className = "k";
+  k.textContent = kind;
+  const body = document.createElement("span");
+  body.textContent = JSON.stringify(data);
+  div.appendChild(k);
+  div.appendChild(body);
   $("log").prepend(div);
+}
+function syncAspectRatio(w, h) {
+  if (!w || !h) return;
+  $("phoneWrap").style.aspectRatio = `${w} / ${h}`;
+  if (!lastFrameSize) {
+    $("overlay").setAttribute("viewBox", `0 0 ${w} ${h}`);
+  }
+}
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 function drawOverlay(action, frameSize, guardLevel) {
   const svg = $("overlay");
   if (frameSize && frameSize.length === 2) {
+    lastFrameSize = frameSize;
     svg.setAttribute("viewBox", `0 0 ${frameSize[0]} ${frameSize[1]}`);
+    syncAspectRatio(frameSize[0], frameSize[1]);
   }
   svg.innerHTML = "";
   if (!action || !action.points) return;
   const color = guardLevel === "red" ? "#ef4444" : guardLevel === "yellow" ? "#f59e0b" : "#3b82f6";
   const p = action.points;
+  const label = action.label ? ` · ${action.label}` : "";
   if (action.kind === "tap" && p.length === 2) {
+    const tagY = Math.max(32, p[1] - 32);
     svg.innerHTML = `
-      <circle cx="${p[0]}" cy="${p[1]}" r="20" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="4" />
+      <circle cx="${p[0]}" cy="${p[1]}" r="22" fill="${color}" fill-opacity="0.22" stroke="${color}" stroke-width="4" />
       <circle cx="${p[0]}" cy="${p[1]}" r="16" fill="none" stroke="${color}" stroke-width="3" class="ring-pulse" />
-      <circle cx="${p[0]}" cy="${p[1]}" r="5" fill="#fff" />`;
+      <line x1="${p[0] - 12}" y1="${p[1]}" x2="${p[0] + 12}" y2="${p[1]}" stroke="#fff" stroke-width="2" opacity="0.85" />
+      <line x1="${p[0]}" y1="${p[1] - 12}" x2="${p[0]}" y2="${p[1] + 12}" stroke="#fff" stroke-width="2" opacity="0.85" />
+      <circle cx="${p[0]}" cy="${p[1]}" r="4" fill="#fff" />
+      <text x="${p[0]}" y="${tagY}" text-anchor="middle" fill="#fff" stroke="#0f1115" stroke-width="4" paint-order="stroke" font-size="18" font-weight="600">${esc("tap" + label)}</text>`;
   } else if (action.kind === "swipe" && p.length === 4) {
     svg.innerHTML = `
-      <line x1="${p[0]}" y1="${p[1]}" x2="${p[2]}" y2="${p[3]}" stroke="${color}" stroke-width="6" stroke-linecap="round" />
-      <circle cx="${p[0]}" cy="${p[1]}" r="10" fill="${color}" />
+      <defs>
+        <marker id="psArrow" markerWidth="10" markerHeight="10" refX="7" refY="3.5" orient="auto">
+          <polygon points="0 0, 8 3.5, 0 7" fill="${color}" />
+        </marker>
+      </defs>
+      <line x1="${p[0]}" y1="${p[1]}" x2="${p[2]}" y2="${p[3]}" stroke="${color}" stroke-width="6" stroke-linecap="round" opacity="0.35" />
+      <line x1="${p[0]}" y1="${p[1]}" x2="${p[2]}" y2="${p[3]}" stroke="${color}" stroke-width="5" stroke-linecap="round" marker-end="url(#psArrow)" class="swipe-flow" />
+      <circle cx="${p[0]}" cy="${p[1]}" r="10" fill="${color}" stroke="#fff" stroke-width="2" />
       <circle cx="${p[2]}" cy="${p[3]}" r="14" fill="none" stroke="${color}" stroke-width="4" />`;
   }
 }
-function refreshFrame() {
-  if (!activeSid) return;
-  $("screen").src = `/sessions/${activeSid}/frame.jpg?token=${encodeURIComponent(token)}&t=${Date.now()}`;
+function clearOverlay() {
+  $("overlay").innerHTML = "";
 }
+function startMjpegStream(sid) {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  const fps = $("fpsSelect").value || "12";
+  const img = $("screen");
+  streamMode = sid ? "session" : "preview";
+  const path = sid
+    ? `/sessions/${sid}/stream.mjpg?token=${encodeURIComponent(token)}&fps=${fps}&t=${Date.now()}`
+    : `/stream.mjpg?token=${encodeURIComponent(token)}&fps=${fps}&t=${Date.now()}`;
+  setStreamPill("", sid ? `MJPEG 会话流 (${fps}fps)…` : `MJPEG 预览流 (${fps}fps)…`);
+  img.src = path;
+}
+
+$("screen").onload = () => {
+  const img = $("screen");
+  if (img.naturalWidth && img.naturalHeight) {
+    syncAspectRatio(img.naturalWidth, img.naturalHeight);
+  }
+  const fps = $("fpsSelect").value || "12";
+  setStreamPill("live", streamMode === "session" ? `LIVE · 会话 MJPEG (${fps}fps)` : `LIVE · 设备预览 (${fps}fps)`);
+};
+$("screen").onerror = () => {
+  setStreamPill("offline", "OFFLINE · 等待设备");
+  if (!retryTimer) {
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      startMjpegStream(activeSid && $("statusBadge").textContent === "running" ? activeSid : null);
+    }, 2000);
+  }
+};
+setInterval(() => {
+  const img = $("screen");
+  if (img.naturalWidth && img.naturalHeight) {
+    syncAspectRatio(img.naturalWidth, img.naturalHeight);
+  }
+}, 1000);
+
 function connectSSE(sid) {
   if (es) es.close();
-  if (frameTimer) clearInterval(frameTimer);
   activeSid = sid;
+  lastFrameSize = null;
+  clearOverlay();
   $("guardBox").style.display = "none";
   setBadge("running");
-  refreshFrame();
-  frameTimer = setInterval(refreshFrame, 800);
+  startMjpegStream(sid);
   es = new EventSource(`/sessions/${sid}/events?token=${encodeURIComponent(token)}`);
   ["FrameUpdated", "ActionPlanned", "GuideAnnotation", "ActionExecuted", "GuardrailTriggered", "SessionFinished"].forEach((k) => {
     es.addEventListener(k, (ev) => {
       const parsed = JSON.parse(ev.data);
       const d = parsed.data || {};
       if (k !== "FrameUpdated") addLog(k, d);
-      if (k === "FrameUpdated") refreshFrame();
+      if (k === "FrameUpdated" && d.frame_size && d.frame_size.length === 2) {
+        lastFrameSize = d.frame_size;
+        $("overlay").setAttribute("viewBox", `0 0 ${d.frame_size[0]} ${d.frame_size[1]}`);
+        syncAspectRatio(d.frame_size[0], d.frame_size[1]);
+      }
       if (k === "ActionPlanned" || k === "GuideAnnotation") {
         drawOverlay(d.action, d.frame_size, d.guard_level);
       }
@@ -191,17 +299,28 @@ function connectSSE(sid) {
         $("guardBox").className = "card" + (d.status === "paused_takeover" ? " red" : "");
         $("guardMsg").textContent = (d.status === "paused_confirm" ? "黄灯确认：" : "红灯/人工接管：") + (d.reason || "");
         $("approveBtn").style.display = d.status === "paused_confirm" ? "inline-block" : "none";
+        if (d.pending && d.pending.action) {
+          drawOverlay(d.pending.action, d.pending.size, d.status === "paused_confirm" ? "yellow" : "red");
+        }
       }
       if (k === "SessionFinished") {
         setBadge(d.status || "completed");
-        refreshFrame();
-        if (frameTimer) clearInterval(frameTimer);
-        if (es) es.close();
+        if (es) { es.close(); es = null; }
+        // Keep live device preview running seamlessly after the session ends
+        setTimeout(() => {
+          if (!es) startMjpegStream(null);
+        }, 400);
       }
     });
   });
 }
 
+$("fpsSelect").onchange = () => {
+  startMjpegStream(activeSid && $("statusBadge").textContent === "running" ? activeSid : null);
+};
+$("reconnectBtn").onclick = () => {
+  startMjpegStream(activeSid && $("statusBadge").textContent === "running" ? activeSid : null);
+};
 $("startBtn").onclick = async () => {
   const goal = $("goalInput").value.trim();
   if (!goal) return;
@@ -257,6 +376,20 @@ $("micBtn").onclick = () => {
   };
   rec.start();
 };
+
+(async function bootstrap() {
+  try {
+    const r = await fetch("/health", { headers: { "Authorization": "Bearer " + token } });
+    if (r.ok) {
+      const data = await r.json();
+      if (data.active_session) {
+        connectSSE(data.active_session);
+        return;
+      }
+    }
+  } catch (_) {}
+  startMjpegStream(null);
+})();
 </script>
 </body>
 </html>
