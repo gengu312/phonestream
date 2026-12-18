@@ -1,7 +1,7 @@
 # PhoneStream — 产品与架构规范文档（Spec v1.1）
 
 > **状态**：已审定基线（Approved Spec v1.1 · 2026-12-17）
-> **仓库路径**：`/Users/gzh/WorkSpace/OtherProject/phonestream`
+> **仓库路径**：`./phonestream`
 > **本机保护约束**：在 M4 真机 Benchmark 全绿并获用户确认切换前，**严禁修改或破坏本机旧版 `~/.local/bin/phone-agent` 与 `~/.local/share/open-autoglm`**。
 
 ---
@@ -13,7 +13,7 @@
 | **品牌名** | **PhoneStream** |
 | **仓库名 / PyPI 包名 / Python 包名** | `phonestream`（无连字符，全链路统一） |
 | **CLI 命令入口** | 主命令 `phonestream`，短别名 `pstream` |
-| **本地源码路径** | `/Users/gzh/WorkSpace/OtherProject/phonestream` |
+| **本地源码路径** | `./phonestream` |
 | **安装方式** | `uv tool install -e .`（标准软链至 `~/.local/bin/`，不直接改用户隐藏目录） |
 | **开源协议** | **AGPL-3.0** + 商业双协议（个人与开源社区免费畅用；闭源商用/云控 SaaS 须获商业授权） |
 | **核心定位** | **极速流式手机操控基座**——给上层 AI Agent 与业务技能（如购物比价、报销、自动化测试）提供低延迟、本地隐私优先、云端可插拔的统一手机执行层，并原生预留类 Skydive 实时语音与视频流交互接口 |
@@ -284,7 +284,7 @@ stateDiagram-v2
 
 ## 8. 仓库结构与本机共存策略
 
-新建仓库位置：`/Users/gzh/WorkSpace/OtherProject/phonestream`
+新建仓库位置：`./phonestream`
 
 ```text
 phonestream/
@@ -312,7 +312,7 @@ phonestream/
 
 **本机共存保护**：
 - 开发与验收全程**零改动**旧版 `~/.local/bin/phone-agent` 与 `~/.local/share/open-autoglm`；
-- `uv tool install -e /Users/gzh/WorkSpace/OtherProject/phonestream` 只安装新命令 `phonestream` / `pstream`；
+- `uv tool install -e ./phonestream` 只安装新命令 `phonestream` / `pstream`；
 - 只有通过第 9 节全部真机 Benchmark 门槛且经用户明确确认后，才更新 Magpie 全局规则将默认主力切换为 `pstream`。
 
 ---

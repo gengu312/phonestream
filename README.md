@@ -42,8 +42,8 @@ PhoneStream 为上层 AI Agent 提供统一的 Android 感知与操控接口，�
 
 ## Installation / 安装
 
-Requires Python 3.11+ and Android platform-tools. Python 3.12 is the tested version. Enable USB debugging, authorize your computer, and enable ADBKeyboard for Chinese input. Use an OpenAI-compatible model endpoint for vision tasks.
-推荐 Python 3.12。手机需授权 ADB。中文输入需提前启用 ADBKeyboard。纯原语可在没有模型的情况下使用。
+Requires Python 3.11+ and Android platform-tools. Python 3.12 is the tested version. Enable USB debugging, authorize your computer, and install/enable [ADBKeyBoard](https://github.com/senzhk/ADBKeyBoard) on the Android device for Chinese / non-ASCII input (installed separately on-device; not bundled in this repository). Use an OpenAI-compatible model endpoint for vision tasks.
+推荐 Python 3.12。手机需授权 ADB。如需输入中文/非 ASCII 字符，请按上游仓库指引在手机端单独安装并启用 [ADBKeyBoard](https://github.com/senzhk/ADBKeyBoard)（本项目不打包分发该 APK）。纯原语与英文输入无需额外键盘。
 
 ```bash
 uv tool install -e .
@@ -192,7 +192,7 @@ See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider th
 
 ## Acknowledgements & Third-Party Notices / 致谢与第三方协议
 
-PhoneStream builds on and interoperates with several outstanding open-source projects and protocols, including **scrcpy** (Genymobile), **Open-AutoGLM** (Zhipu AI), **RapidOCR**, **PyAV**, **Ollaya**, and **Qwen-VL / MAI-UI**.
+PhoneStream builds on and interoperates with several outstanding open-source projects and protocols, including **scrcpy** (Genymobile), **ADBKeyBoard** ([senzhk/ADBKeyBoard](https://github.com/senzhk/ADBKeyBoard), user-installed on-device), **Open-AutoGLM** (Zhipu AI), **RapidOCR**, **PyAV**, **Ollaya**, and **Qwen-VL / MAI-UI**.
 
 PhoneStream 的实现与生态互通受益于上述优秀开源项目与协议（如 `scrcpy`、`Open-AutoGLM`、`RapidOCR`、`PyAV`、`Ollaya` 等），在此向各位维护者致谢。
 

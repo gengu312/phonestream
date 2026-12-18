@@ -27,6 +27,7 @@ Development-only tools declared under `[dependency-groups].dev` in `pyproject.to
 | Component | Upstream Project | License | Integration Model |
 | :--- | :--- | :--- | :--- |
 | **scrcpy-server** (`v3.3.4`) | Genymobile / `scrcpy` | Apache-2.0 | **Not vendored in this repository.** PhoneStream does not include or redistribute `scrcpy` source code or binaries. Users may optionally run `pstream doctor --fetch-server` to download the official release jar (verified by SHA-256) into `~/.cache/phonestream/` and communicate with it over a local loopback socket using an isolated random `scid` (`src/phonestream/transport/server.py`, `src/phonestream/transport/scrcpy.py`). |
+| **ADBKeyBoard** (optional on-device IME) | [senzhk/ADBKeyBoard](https://github.com/senzhk/ADBKeyBoard) | GPL-2.0 | **Not bundled or redistributed.** Required only on the Android device for non-ASCII / Chinese text input; users install it independently from the upstream repository and PhoneStream communicates via Android `am broadcast` (`src/phonestream/transport/device.py`). |
 
 ---
 

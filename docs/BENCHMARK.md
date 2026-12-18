@@ -1,6 +1,6 @@
 # PhoneStream 真机验收记录
 
-2026-12-18 · 小米 `2605EPN8EC`（`e0c729c0`，1200×2608）· 对比本机 `oMLX`（`AutoGLM-Phone-9B-Multilingual-6bit`）与本机 Magpie 网关云端订阅（`gpt-6.3-astra`，仅非敏感 App）· **三场景已全部实测超越旧版 `phone-agent`（旧版仍保持原样，待用户明确确认后再决定是否切换）**。
+2026-12-18 · 小米 `2605EPN8EC`（1200×2608）· 对比本机 `oMLX`（`AutoGLM-Phone-9B-Multilingual-6bit`）与本机 Magpie 网关云端订阅（`gpt-6.3-astra`，仅非敏感 App）· **三场景已全部实测超越旧版 `phone-agent`**。
 
 ## 1. 真机三场景对照结果（优化后）
 
