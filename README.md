@@ -108,8 +108,11 @@ pstream mcp
 # Optional advanced mode: loopback HTTP/SSE + 10-15fps MJPEG live HUD (/ui)
 pstream serve [--port 8765] [--device <serial>] [--open]
 
-# Optional companion voice override client (local VAD + ASR -> POST /sessions/{id}/voice)
-pstream voice --token <TOKEN> [--backend auto|faster-whisper|openai|command] [--stdin | --wav <file>]
+# From the checkout, allow 240 ms of ambient sound before "listening".
+# The RMS threshold adapts during silence. Use --vad-threshold 0.015 for fixed mode.
+uv run --extra voice pstream voice --backend faster-whisper
+# Set PHONESTREAM_SERVER_TOKEN first, or supply --token as below.
+pstream voice --token <TOKEN> [--vad-threshold RMS] [--backend auto|faster-whisper|openai|command] [--stdin | --wav <file>]
 ```
 
 > **Optional Interactive Extensions (Opt-In) / 可选进阶交互能力（默认关闭，零侵入原有功能）**:

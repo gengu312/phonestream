@@ -68,7 +68,7 @@ class EnergyVAD:
         self,
         sample_rate: int = 16000,
         frame_ms: int = 30,
-        threshold: float = 0.015,
+        threshold: float | None = None,
         min_speech_ms: int = 240,
         silence_ms: int = 700,
         pre_roll_ms: int = 180,
@@ -76,7 +76,9 @@ class EnergyVAD:
     ):
         self.sample_rate = sample_rate
         self.frame_ms = frame_ms
-        self.threshold = threshold
+        self.adaptive = threshold is None
+        self.threshold = 0.015 if self.adaptive else threshold
+        self._noise: deque[float] = deque(maxlen=max(3, round(1000 / frame_ms)))
         self.min_speech_frames = max(1, round(min_speech_ms / frame_ms))
         self.silence_frames = max(1, round(silence_ms / frame_ms))
         self.max_frames = max(self.min_speech_frames + 1, round(max_utterance_ms / frame_ms))
@@ -86,9 +88,17 @@ class EnergyVAD:
         self._silent = 0
         self._buf: list[bytes] = []
 
+    def observe_noise(self, level: float) -> None:
+        """Track the lower quartile of the last second of idle audio."""
+        self._noise.append(level)
+        if len(self._noise) * self.frame_ms >= 240:
+            floor = sorted(self._noise)[len(self._noise) // 4]
+            self.threshold = min(0.1, max(0.0018, 2.5 * floor))
+
     def feed(self, frame: bytes) -> bytes | None:
         """Feed one PCM16 frame; returns complete WAV bytes when an utterance ends."""
-        voiced = pcm16_rms(frame) >= self.threshold
+        level = pcm16_rms(frame)
+        voiced = level >= self.threshold
         if not self._active:
             if voiced:
                 self._active = True
@@ -98,6 +108,8 @@ class EnergyVAD:
                 self._pre_roll.clear()
             else:
                 self._pre_roll.append(frame)
+                if self.adaptive:
+                    self.observe_noise(level)
             return None
 
         self._buf.append(frame)
@@ -143,8 +155,22 @@ class FasterWhisperTranscriber:
         self.language = language or None
 
     def transcribe(self, wav_bytes: bytes) -> str:
+        # Decode here so faster-whisper never passes metadata_errors to PyAV 19.
+        import av
+        import numpy as np
+
+        resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+        with av.open(io.BytesIO(wav_bytes), mode="r") as source:
+            chunks = [
+                out.to_ndarray().ravel()
+                for frame in source.decode(audio=0)
+                for out in resampler.resample(frame)
+            ]
+            chunks.extend(out.to_ndarray().ravel() for out in resampler.resample(None))
+        if not chunks:
+            return ""
         segments, _ = self._model.transcribe(
-            io.BytesIO(wav_bytes), language=self.language, vad_filter=True
+            np.concatenate(chunks), language=self.language, vad_filter=True
         )
         return "".join(seg.text for seg in segments).strip()
 
@@ -298,13 +324,22 @@ def run_mic_loop(
         ) from exc
 
     blocksize = int(vad.sample_rate * vad.frame_ms / 1000)
-    emit({"status": "listening", "sample_rate": vad.sample_rate, "threshold": vad.threshold})
     with sd.RawInputStream(
         samplerate=vad.sample_rate,
         blocksize=blocksize,
         channels=1,
         dtype="int16",
     ) as stream:
+        if vad.adaptive:
+            # Sample before announcing readiness, even if ambient noise exceeds
+            # the old fixed threshold and would otherwise look like speech.
+            for _ in range(math.ceil(240 / vad.frame_ms)):
+                data, _ = stream.read(blocksize)
+                vad.observe_noise(pcm16_rms(bytes(data)))
+        emit({
+            "status": "listening", "sample_rate": vad.sample_rate,
+            "threshold": vad.threshold, "adaptive": vad.adaptive,
+        })
         while True:
             data, _ = stream.read(blocksize)
             wav_bytes = vad.feed(bytes(data))
@@ -326,7 +361,7 @@ def run_cli(
     asr_cmd: str | None = None,
     wav_path: str | None = None,
     use_stdin: bool = False,
-    vad_threshold: float = 0.015,
+    vad_threshold: float | None = None,
     stop_words: bool = True,
 ) -> int:
     resolved_token = token or os.getenv("PHONESTREAM_SERVER_TOKEN", "")

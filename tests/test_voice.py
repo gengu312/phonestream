@@ -3,6 +3,7 @@ import asyncio
 import json
 import sys
 import wave
+from contextlib import nullcontext
 from unittest.mock import Mock
 
 import httpx
@@ -167,3 +168,59 @@ def test_cli_voice_parser_and_wav_roundtrip(tmp_path):
         wf.setframerate(16000)
         wf.writeframes(_tone_pcm(1000, 480))
     assert wav_file.read_bytes()[:4] == b"RIFF"
+
+
+def test_adaptive_vad_tracks_noise_and_freezes_during_speech():
+    vad = voice.EnergyVAD(silence_ms=90)
+    for amplitude in (25, 40, 25):
+        for _ in range(40):
+            assert vad.feed(_tone_pcm(amplitude, 480)) is None
+        assert 2 * amplitude / 32768 <= vad.threshold < 4 * amplitude / 32768
+    quiet = vad.threshold
+    for _ in range(10):
+        assert vad.feed(_tone_pcm(110, 480)) is None
+        assert vad.threshold == quiet
+    for _ in range(2):
+        assert vad.feed(_tone_pcm(25, 480)) is None
+    assert vad.feed(_tone_pcm(25, 480)).startswith(b"RIFF")
+    assert cli.parser().parse_args(["voice"]).vad_threshold is None
+
+
+def test_fixed_vad_ignores_quiet_speech():
+    vad = voice.EnergyVAD(threshold=0.015)
+    for _ in range(50):
+        assert vad.feed(_tone_pcm(110, 480)) is None
+    assert vad.flush() is None
+    assert vad.threshold == 0.015
+
+
+def test_whisper_receives_normalized_audio_without_file_decoder():
+    import pytest
+
+    np = pytest.importorskip("numpy")
+    tr = voice.FasterWhisperTranscriber.__new__(voice.FasterWhisperTranscriber)
+    tr.language = "zh"
+    tr._model = Mock()
+    tr._model.transcribe.return_value = ([Mock(text="停止")], None)
+    assert tr.transcribe(voice.pcm16_to_wav(_tone_pcm(8192, 480))) == "停止"
+    samples = tr._model.transcribe.call_args.args[0]
+    assert samples.dtype == np.float32 and samples.shape == (480,)
+    assert np.allclose(abs(samples), 0.25)
+    tr.transcribe(voice.pcm16_to_wav(_tone_pcm(8192, 8000), sample_rate=8000))
+    assert tr._model.transcribe.call_args.args[0].shape == (16000,)
+
+
+def test_mic_calibrates_before_listening_in_noisy_room(monkeypatch):
+    import pytest
+
+    sd = Mock()
+    stream = Mock()
+    stream.read.side_effect = [(_tone_pcm(800, 480), False)] * 8 + [KeyboardInterrupt()]
+    sd.RawInputStream.return_value = nullcontext(stream)
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    events = []
+    vad = voice.EnergyVAD()
+    with pytest.raises(KeyboardInterrupt):
+        voice.run_mic_loop(Mock(), Mock(), vad, events.append)
+    assert events[0]["threshold"] == vad.threshold == 2.5 * 800 / 32768
+    assert events[0]["adaptive"] is True

@@ -79,7 +79,7 @@ def parser():
     voice.add_argument("--asr-cmd", help="Local CLI command receiving WAV path (or {wav})")
     voice.add_argument("--wav", dest="wav_path", help="Transcribe a single WAV file and push")
     voice.add_argument("--stdin", dest="use_stdin", action="store_true", help="Push transcripts from stdin")
-    voice.add_argument("--vad-threshold", type=float, default=0.015, help="Energy VAD RMS threshold")
+    voice.add_argument("--vad-threshold", type=float, help="Fixed RMS threshold (default: adaptive)")
     voice.add_argument("--no-stop-words", action="store_true", help="Disable voice stop-keyword interrupt")
     sub.add_parser("mcp", help="Start the stdio MCP server")
     return root
