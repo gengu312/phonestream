@@ -5,9 +5,34 @@ build-backend = "hatchling.build"
 [project]
 name = "phonestream"
 version = "0.1.0"
-description = "Local-first streaming Android controls for agents"
+description = "Local-first streaming Android control layer for AI agents"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "AGPL-3.0-only"
+license-files = ["LICENSE", "COMMERCIAL-LICENSE.md", "THIRD_PARTY_NOTICES.md"]
+keywords = [
+  "android",
+  "adb",
+  "scrcpy",
+  "mcp",
+  "ai-agent",
+  "mobile-automation",
+  "ocr",
+  "vlm",
+  "gui-agent",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Testing",
+  "Topic :: System :: Hardware :: Universal Serial Bus (USB)",
+]
 dependencies = [
   "Pillow>=10", "httpx>=0.27", "av>=14", "mcp>=1.12,<2", "filelock>=3.16",
   "pyobjc-framework-Vision>=11; sys_platform == 'darwin'",
@@ -17,12 +42,21 @@ dependencies = [
 [project.optional-dependencies]
 voice = ["sounddevice>=0.5", "numpy>=1.26", "faster-whisper>=1.1"]
 
+[project.urls]
+Homepage = "https://github.com/gengu312/phonestream"
+Repository = "https://github.com/gengu312/phonestream"
+Issues = "https://github.com/gengu312/phonestream/issues"
+Documentation = "https://github.com/gengu312/phonestream/tree/main/docs"
+
 [project.scripts]
 phonestream = "phonestream.cli:main"
 pstream = "phonestream.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.11"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/phonestream"]
 
 [tool.ruff]
 line-length = 100
