@@ -6,8 +6,10 @@ from typing import Any, Literal
 from mcp.server.fastmcp import FastMCP
 
 from .cli import invoke
+from .server import AsyncSessionManager
 
 mcp = FastMCP("PhoneStream", log_level="ERROR")
+_async_manager = AsyncSessionManager()
 
 
 async def call(command, **options):
@@ -83,6 +85,8 @@ async def phone_run(
     no_deeplink: bool = False,
     allow_cloud_sensitive: bool = False,
     auto_confirm: bool = False,
+    guide_only: bool = False,
+    touch_takeover: bool = False,
 ) -> dict[str, Any]:
     """Run an Android goal. Only enable cloud exceptions or yellow actions with user consent."""
     return await call(
@@ -94,7 +98,50 @@ async def phone_run(
         no_deeplink=no_deeplink,
         allow_cloud_sensitive=allow_cloud_sensitive,
         auto_confirm=auto_confirm,
+        guide_only=guide_only,
+        touch_takeover=touch_takeover,
     )
+
+
+@mcp.tool()
+async def phone_start_run(
+    goal: str,
+    device: str | None = None,
+    profile: str | None = None,
+    max_steps: int = 20,
+    no_deeplink: bool = False,
+    allow_cloud_sensitive: bool = False,
+    auto_confirm: bool = False,
+    guide_only: bool = False,
+    touch_takeover: bool = False,
+) -> dict[str, Any]:
+    """Start an asynchronous Android session and return session_id immediately without blocking."""
+    try:
+        sid = await _async_manager.start(
+            dict(
+                goal=goal,
+                profile=profile,
+                max_steps=max_steps,
+                no_deeplink=no_deeplink,
+                allow_cloud_sensitive=allow_cloud_sensitive,
+                auto_confirm=auto_confirm,
+                guide_only=guide_only,
+                touch_takeover=touch_takeover,
+            ),
+            device=device,
+        )
+        return {"status": "running", "session_id": sid}
+    except (RuntimeError, ValueError) as exc:
+        return {"status": "failed", "summary": str(exc)}
+
+
+@mcp.tool()
+async def phone_session_status(session_id: str) -> dict[str, Any]:
+    """Inspect status, latest planned coordinates, and recent events of an async session."""
+    try:
+        return _async_manager.status(session_id)
+    except ValueError as exc:
+        return {"status": "failed", "summary": str(exc)}
 
 
 @mcp.tool()
@@ -106,6 +153,8 @@ async def phone_resume(session_id: str, auto_confirm: bool = False) -> dict[str,
 @mcp.tool()
 async def phone_interrupt(session_id: str, goal: str | None = None) -> dict[str, Any]:
     """Interrupt a running session or replace its goal."""
+    if session_id in _async_manager.runs and _async_manager.runs[session_id].status == "running":
+        return _async_manager.override(session_id, goal=goal)
     return await call("interrupt", session_id=session_id, goal=goal)
 
 

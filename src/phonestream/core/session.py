@@ -24,6 +24,10 @@ class Replan(Exception):
     pass
 
 
+class HumanTakeover(Exception):
+    pass
+
+
 def interrupt(sid, goal=None):
     path = folder(sid)
     if not (path / "running").exists():
@@ -85,6 +89,8 @@ class Session:
             event = self.bus.controls.get_nowait()
             if event.kind == "UserInterrupt":
                 raise InterruptedError
+            if event.kind == "HumanTouchTakeover":
+                raise HumanTakeover(event.text)
             if event.kind == "StepOverride":
                 self.goal = self.options["goal"] = event.text
                 self.first = True
@@ -117,7 +123,13 @@ class Session:
         image = await asyncio.to_thread(self.device.frame)
         self.privacy.observe(package, self.goal)
         self.image = image
-        self.bus.publish("FrameUpdated", frame=image)
+        self.bus.publish(
+            "FrameUpdated",
+            frame=image,
+            frame_size=list(image.size),
+            package=package,
+            step=sum(self.counts.values()),
+        )
         items = await asyncio.to_thread(ocr.read, image)
         current = await asyncio.to_thread(self.device.focus)
         self.privacy.observe(current)
@@ -174,7 +186,9 @@ class Session:
         shots = [snapshot(self.sid, self.image)] if self.image else []
         paused = status.startswith("paused")
         if paused:
-            self.bus.publish("GuardrailTriggered", status=status)
+            self.bus.publish(
+                "GuardrailTriggered", status=status, reason=summary, pending=self.pending
+            )
             save(
                 self.path / "session.json",
                 dict(
@@ -189,7 +203,13 @@ class Session:
                     pending=self.pending,
                 ),
             )
-        self.bus.publish("SessionFinished", status=status)
+        self.bus.publish(
+            "SessionFinished",
+            status=status,
+            summary=summary,
+            elapsed_ms=elapsed,
+            steps=sum(self.counts.values()),
+        )
         return dict(
             session_id=self.sid,
             status=status,
@@ -230,8 +250,19 @@ class Session:
         else:
             route, action = await self.plan(package, image, items)
         self.control()
-        self.bus.publish("ActionPlanned", route=route, kind_name=action["kind"])
+        risk = classify(action, items, self.goal)
         self.counts[route] += 1
+        step_num = sum(self.counts.values())
+        self.bus.publish(
+            "ActionPlanned",
+            step=step_num,
+            route=route,
+            kind_name=action["kind"],
+            action=action,
+            points=action.get("points"),
+            frame_size=list(image.size),
+            guard_level=risk,
+        )
         if action["kind"] == "takeover":
             return self.finish("paused_takeover", "Model requested manual takeover")
         if action["kind"] == "finish" and not action.get("uncertain"):
@@ -241,6 +272,22 @@ class Session:
                 "failed" if data.get("status") in {"failed", "failure"} else "completed",
                 action.get("text", ""),
                 data,
+            )
+        if self.options.get("guide_only"):
+            self.timings.append(dict(route=route, ms=round((time.monotonic() - start) * 1000)))
+            guide_data = dict(
+                guide_only=True,
+                route=route,
+                action=action,
+                frame_size=list(image.size),
+                guard_level=risk,
+            )
+            self.bus.publish("GuideAnnotation", step=step_num, **guide_data)
+            return self.finish(
+                "completed",
+                f"Guide only: {action['kind']}"
+                + (f" at {action['points']}" if action.get("points") else ""),
+                guide_data,
             )
         if action.get("uncertain"):
             action = {"kind": "wait", "uncertain": True}
@@ -281,7 +328,12 @@ class Session:
             return self.finish(status, "Yellow action requires confirmation")
         if status == "paused_takeover":
             return self.finish(status, "Sensitive action blocked")
-        self.bus.publish("ActionExecuted", action=action["kind"])
+        self.bus.publish(
+            "ActionExecuted",
+            step=step_num,
+            action=action["kind"],
+            points=action.get("points"),
+        )
         self.first = False
         self.history.append(action)
         _, idle = await asyncio.to_thread(
@@ -324,6 +376,9 @@ class Session:
                 except Replan:
                     continue
             return self.finish("max_steps", "Step limit reached")
+        except HumanTakeover:
+            self.pending = None
+            return self.finish("paused_takeover", "Human touched screen; paused for manual takeover")
         except InterruptedError:
             return self.finish("failed", "Interrupted by user")
         except (

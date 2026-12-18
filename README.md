@@ -90,7 +90,8 @@ Use `sessions` to find the active ID. Resolve red actions on the phone. Pass `--
 ```bash
 # Goal Mode multi-step execution
 pstream run "<goal>" [--profile <name>] [--max-steps <n>] \
-  [--no-deeplink] [--allow-cloud-sensitive] [--auto-confirm] [--json]
+  [--no-deeplink] [--allow-cloud-sensitive] [--auto-confirm] \
+  [--guide-only] [--touch-takeover] [--json]
 
 # Interrupt an active session (optionally replacing the goal)
 pstream interrupt <SESSION_ID> [--goal "<new_goal>"] [--json]
@@ -103,7 +104,15 @@ pstream bench --json
 
 # Start the stdio MCP server
 pstream mcp
+
+# Optional advanced mode: loopback HTTP/SSE event broadcaster (127.0.0.1 + bearer token)
+pstream serve [--port 8765]
 ```
+
+> **Optional Interactive Extensions (Opt-In) / 可选进阶交互能力（默认关闭，零侵入原有功能）**:
+> - `--guide-only`: Plans actions and emits target coordinates (`GuideAnnotation`) without injecting any touch/input into the phone.
+> - `--touch-takeover`: Watches physical touchscreen `/dev/input/eventX` (`adb shell getevent`) and immediately pauses (`paused_takeover`) whenever a human finger touches the screen.
+> - `pstream serve` & async MCP (`phone_start_run` / `phone_session_status`): Streams live `EventBus` events over loopback SSE (`127.0.0.1` + per-run bearer token) for HUD overlays or voice frontends.
 
 ---
 

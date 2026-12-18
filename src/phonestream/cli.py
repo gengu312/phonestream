@@ -46,6 +46,8 @@ def parser():
     run.add_argument("--max-steps", type=int, default=20)
     run.add_argument("--allow-cloud-sensitive", action="store_true")
     run.add_argument("--no-deeplink", action="store_true")
+    run.add_argument("--guide-only", action="store_true", help="Plan and emit coordinates without injecting actions")
+    run.add_argument("--touch-takeover", action="store_true", help="Pause for takeover on physical touchscreen press")
     add("resume").add_argument("session_id")
     stop = add("interrupt")
     stop.add_argument("session_id")
@@ -54,6 +56,8 @@ def parser():
     bench.add_argument("--live", action="store_true")
     bench.add_argument("--scenario", choices=["bluetooth", "wechat", "shopping"])
     add("sessions")
+    srv = sub.add_parser("serve", help="Start optional loopback HTTP/SSE event server")
+    srv.add_argument("--port", type=int, default=8765)
     sub.add_parser("mcp", help="Start the stdio MCP server")
     return root
 
@@ -114,11 +118,21 @@ def execute(command, device=None, auto_confirm=False, **options):
                     raise ValueError("Goal and positive step budget required")
                 options["auto_confirm"] = auto_confirm
                 session = Session(sid, controls, config, options, previous=previous)
+                watcher = None
+                if options.get("touch_takeover"):
+                    from .transport.touch import TouchTakeoverWatcher
+
+                    watcher = TouchTakeoverWatcher(adb, session.bus)
+                    watcher.start()
                 if previous:
                     path.unlink()
                 if sys.stderr.isatty():
                     print(f"Session {sid}", file=sys.stderr, flush=True)
-                return asyncio.run(session.run())
+                try:
+                    return asyncio.run(session.run())
+                finally:
+                    if watcher:
+                        watcher.close()
             action = previous["primitive"] if previous else {"kind": command, **options}
             if previous:
                 path.unlink()
@@ -161,6 +175,11 @@ def main():
     except ValueError as exc:
         print(json.dumps(dict(status="failed", summary=str(exc))))
         return 1
+    if args["command"] == "serve":
+        from .server import serve
+
+        serve(port=args["port"])
+        return 0
     if args["command"] == "mcp":
         from .mcp_server import mcp
 

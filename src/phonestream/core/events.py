@@ -6,7 +6,12 @@ from typing import Literal
 @dataclass(frozen=True)
 class ControlEvent:
     kind: Literal[
-        "GoalSubmitted", "StepOverride", "UserInterrupt", "TakeoverResolved", "VoiceTranscriptChunk"
+        "GoalSubmitted",
+        "StepOverride",
+        "UserInterrupt",
+        "HumanTouchTakeover",
+        "TakeoverResolved",
+        "VoiceTranscriptChunk",
     ]
     text: str = ""
 
@@ -17,6 +22,7 @@ class StreamEvent:
         "FrameUpdated",
         "IdleDetected",
         "ActionPlanned",
+        "GuideAnnotation",
         "ActionExecuted",
         "GuardrailTriggered",
         "SessionFinished",

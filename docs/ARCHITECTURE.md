@@ -85,8 +85,9 @@ flowchart LR
   - 会话命令：`sessions`、`run`（`--no-deeplink`、`--allow-cloud-sensitive`、`--auto-confirm`、`--max-steps`、`--profile`）、`interrupt SESSION_ID [--goal 新目标]`、`resume SESSION_ID [--auto-confirm]`；
   - 评测计划：`bench --json`（仅查看评测计划）；
   - MCP Server：`mcp`（基于 `stdio` 传输，与 CLI 原语及会话命令对齐）。
-- **V2 演进预留接口（已在 `core/` 定义）**：
-  - **事件总线（`core/events.py`）**：`ControlEvent` 已预留 `UserInterrupt`、`TakeoverResolved`、`VoiceTranscriptChunk`，`StreamEvent` 覆盖帧更新、静止检测、动作计划/执行、护栏触发与会话结束，供未来实时语音或流式前端接入。
+- **V2 / 可选进阶交互层（默认关闭，零侵入原有 CLI/MCP/ADB）**：
+  - **事件总线与本地 SSE 服务（`core/events.py` + `server.py`）**：`EventBus` 实时广播含 `step / frame_size / action / points / guard_level` 的结构化事件；可选 `pstream serve` 仅绑定 `127.0.0.1` 并强制随机 Bearer Token，提供异步 `POST /sessions`、`GET /sessions/{id}/events`（SSE）、`POST /sessions/{id}/override` 与 `/resume`；MCP 同步提供可选非阻塞 `phone_start_run` / `phone_session_status`。
+  - **物理触屏即接管与只标注模式（`transport/touch.py` + `--guide-only`）**：可选 `--touch-takeover` 监听物理触屏 `/dev/input/eventX`（与 `scrcpy` 的 Framework 层注入天然隔离），真人触屏立即转入 `paused_takeover`；`--guide-only` 只推理并输出目标坐标与护栏等级，不注入任何动作。
   - **状态编码与轨迹钩子（`core/state.py`）**：`StateEncoder` 协议与默认 `StateFingerprinter` 负责无模型依赖的状态差分；`TrajectoryHook`（默认由 `general.trajectory = false` 关闭）在 `sensitive=True` 时硬跳过落盘，仅记录脱敏状态转移，为后续扩展隐空间编码器或预测器预留接口。
   - **协议层双工实时流（可选扩展）**：未来可在 `models/` 旁路接入官方公开全双工实时流协议（如 Google `gemini-live-duplex-1` / Gemini Live API WebSocket & WebRTC、OpenAI Realtime），通过 `EventBus` 与现有本地 `oMLX` / HTTP VLM / System One 保持可插拔并存，不强依赖付费 Live API。
   - **设备端独立伴生 APK（可选扩展）**：未来可新增可选 Android 伴生应用（基于 `MediaProjection` 抓屏 + `AccessibilityService` 注入操作），实现脱离电脑 ADB/USB 线的端侧独立运行，与现有 `ScrcpyTransport` / `AdbFastTransport` 共享同一套 `Transport` 抽象。
