@@ -164,6 +164,14 @@ class Session:
                 }
         profile = self.privacy.select()
         tier = self.router.tier(profile)
+        read_only = re.search(
+            r"只读|禁止任何操作|(?:不要|禁止|不得)(?:点击|操作)|保持原状|"
+            r"\bread[- ]only\b|\bdo not (?:tap|click|interact)\b", self.goal, re.I
+        )
+
+        def conflicts(action):
+            return read_only and action["kind"] not in {"finish", "takeover", "wait"}
+
         if tier == "vlm_fast" and self.config["decision"].get("profile"):
             candidates = items
             if not candidates and self.config["decision"].get("profile"):
@@ -174,10 +182,29 @@ class Session:
                 )
             )
             if action:
-                return "decision_fast", action
-        action = await self.interruptible(
-            client.predict(profile, tier, self.goal, self.history, image, items, self.general)
-        )
+                if not conflicts(action):
+                    return "decision_fast", action
+                if classify(action, items, self.goal) == "red":
+                    return "decision_fast", {"kind": "takeover", "text": "Sensitive action"}
+                self.privacy.warnings.add("Rejected decision action for read-only goal.")
+
+        # Retry only a rejected prediction, never a transport error or a takeover.
+        while True:
+            try:
+                action = await self.interruptible(
+                    client.predict(profile, tier, self.goal, self.history, image, items, self.general)
+                )
+                if not conflicts(action):
+                    break
+                if classify(action, items, self.goal) == "red":
+                    return tier, {"kind": "takeover", "text": "Sensitive action"}
+                raise client.InvalidAction("Action conflicts with read-only goal")
+            except client.InvalidAction as exc:
+                strong = profile.get("strong_model")
+                if tier != "vlm_fast" or not strong or strong == profile["fast_model"]:
+                    return tier, {"kind": "takeover", "text": str(exc)}
+                self.privacy.warnings.add("Rejected fast action. Retried with strong model.")
+                tier = "vlm_strong"
         if action["kind"] == "launch":
             action = self.registry.resolve(action["text"])
             if not action:

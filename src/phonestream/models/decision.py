@@ -101,6 +101,7 @@ class SystemOneDecisionClient:
             "Rules: safety_red in [0,1] (>=0.7 if payment/order/transfer/password/OTP/biometrics/sensitive permission); "
             "goal_done in [0,1] (>=0.9 ONLY when goal result is visibly complete in elements, with concise 1-sentence summary); "
             "choice MUST be one key from criteria (e0..eN to tap that element, back, scroll_down, or need_vision if typing/icon/visual layout is required). "
+            "For read-only requests never tap. If switch state is not explicit, choose need_vision with goal_done=0. "
             "Use confidence in [0,1]; if unsure choose need_vision with confidence 0.0."
         )
         user_text = json.dumps({"state": state if isinstance(state, str) else state[0], "criteria": criteria}, ensure_ascii=False)
@@ -232,6 +233,8 @@ async def decide(config, privacy, goal, package, history, items, image):
         if result["safety_red"]["noul"] >= options["red_threshold"]:
             return {"kind": "takeover", "text": "System One safety alert"}
         if result["goal_done"]["noul"] >= options["done_threshold"]:
+            if profile.get("adapter") == "openai_json" and not result.get("_summary", "").strip():
+                return None
             return {
                 "kind": "finish",
                 "text": result.get("_summary") or "Goal reached according to System One",

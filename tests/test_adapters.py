@@ -399,3 +399,49 @@ def test_general_validation():
 def test_omlx_open_answer_and_multiline_finish():
     raw = '<answer>finish(message="蓝牙设置\n\n读取完成")'
     assert parse(raw, "autoglm", (540, 1080), (720, 1440))["text"] == "蓝牙设置\n\n读取完成"
+
+
+@pytest.mark.parametrize("raw", [
+    "{'action':'finish','text':'已开启','data':{'status':'on'}}",
+    '{"action":"finish","answer":"已开启"}',
+    '{"action":"finish","brief":"已开启"}',
+])
+def test_fast_finish_variants(raw):
+    assert parse(raw, "generic_openai", IMG, FRAME)["text"] == "已开启"
+
+
+@pytest.mark.parametrize("raw", [
+    "{'action':'tap','x':10,'y':20}",
+    "{'action':'finish','text':str(1)}",
+    '{"action":"finish","text":" "}',
+    '{"action":"finish","data":{}}',
+])
+def test_no_relaxed_injection_or_empty_finish(raw):
+    with pytest.raises(ValueError):
+        parse(raw, "generic_openai", IMG, FRAME)
+
+
+@pytest.mark.parametrize("message", [
+    {"content": "", "reasoning_content": '{"action":"tap","x":1,"y":2}'},
+    {"content": '{"action":"finish"}'},
+    {"content": None, "refusal": "declined"},
+])
+def test_fast_client_does_not_execute_reasoning_or_retry_refusals(monkeypatch, message):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    from PIL import Image
+
+    from phonestream.models import client
+
+    response = Mock()
+    response.json.return_value = {"choices": [{"message": message}]}
+    monkeypatch.setattr(client, "_http_client", lambda: Mock(post=AsyncMock(return_value=response)))
+    profile = dict(adapter="generic_openai", fast_model="test", base_url="http://localhost")
+    general = dict(image_short_edge=100, jpeg_quality=80)
+    call = client.predict(profile, "vlm_fast", "read", [], Image.new("RGB", IMG), [], general)
+    if "refusal" in message:
+        assert asyncio.run(call)["kind"] == "takeover"
+    else:
+        with pytest.raises(client.InvalidAction):
+            asyncio.run(call)

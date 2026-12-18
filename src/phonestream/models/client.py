@@ -15,6 +15,10 @@ from .adapters import parse
 _CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
 
 
+class InvalidAction(RuntimeError):
+    """The model response could not be normalized into an action."""
+
+
 def _http_client() -> httpx.AsyncClient:
     loop = asyncio.get_running_loop()
     client = _CLIENTS.get(loop)
@@ -49,7 +53,7 @@ def instruction(adapter, coordinates, som):
             'do(action="Home")、do(action="Wait")。敏感操作必须 do(action="Take_over")。'
             '任务已完成时使用 finish(message="简明结果")。思考与回复务必简短，1–2句直给结论，不列冗长清单。'
         )
-    fmt = 'Use JSON {"action":"tap","x":123,"y":42}, swipe with start/end arrays, type with text, back, home, wait, takeover, or finish with concise text (1-2 sentences) and data object. '
+    fmt = 'Use JSON {"action":"tap","x":123,"y":42}, swipe with start/end arrays, type with text, back, home, wait, takeover, or {"action":"finish","text":"concise answer","data":{}}. Use strict JSON with double quotes. Never tap a switch to read its status. '
     if adapter == "qwen_vl":
         fmt = 'Use <tool_call>{"name":"mobile_use","arguments":{"action":"click","coordinate":[123,42]}}</tool_call> or type with text, swipe with start_coordinate/end_coordinate, terminate with text. '
     return (
@@ -117,9 +121,15 @@ async def predict(profile, tier, goal, history, image, items, general):
         json=payload,
     )
     response.raise_for_status()
-    message = response.json()["choices"][0]["message"]
-    raw = message.get("content") or message.get("reasoning_content") or ""
     try:
+        message = response.json()["choices"][0]["message"]
+        if not isinstance(message, dict):
+            raise ValueError("Invalid message")
+        if message.get("refusal"):
+            return {"kind": "takeover", "text": "Model declined the request"}
+        raw = message.get("content") or ""
+        if not raw and adapter != "generic_openai":
+            raw = message.get("reasoning_content") or ""
         return parse(raw, adapter, view.size, image.size, marks, coords)
-    except (ValueError, TypeError, KeyError) as exc:
-        raise RuntimeError("Model returned an unsupported action") from exc
+    except (ValueError, TypeError, KeyError, IndexError) as exc:
+        raise InvalidAction("Model returned an unsupported action") from exc

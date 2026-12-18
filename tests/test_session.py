@@ -240,3 +240,62 @@ def test_post_plan_skips_redundant_ocr_when_frame_unchanged_and_rechecks_when_ch
     blocked = cli.execute("run", goal="测试红屏突发", max_steps=2)
     assert blocked["status"] == "paused_takeover"
     assert ocr.read.call_count == 2
+
+
+def test_read_only_decision_tap_falls_through_to_vision(rig):
+    device, config = rig
+    config["decision"]["profile"] = "laya"
+    decision.SystemOneDecisionClient.ask.return_value = dict(
+        safety_red={"noul": 0}, goal_done={"noul": 0},
+        next_element={"choice": "e0", "confidence": 1},
+    )
+    result = cli.execute("run", goal="查看状态，禁止任何操作", max_steps=1)
+    assert result["status"] == "completed"
+    assert result["route_breakdown"]["vlm_fast"] == 1
+    device.backend.act.assert_not_called()
+
+
+@pytest.mark.parametrize("bad", ["tap", "invalid"])
+def test_fast_retry_once_and_reject_second_wrong_action(rig, bad):
+    device, config = rig
+    config["profiles"]["local"]["strong_model"] = "other"
+    tap = {"kind": "tap", "points": [10, 20]}
+    client.predict.side_effect = [tap if bad == "tap" else client.InvalidAction(), tap]
+    result = cli.execute("run", goal="只读，禁止点击", max_steps=1)
+    assert result["status"] == "paused_takeover"
+    assert [c.args[1] for c in client.predict.await_args_list] == ["vlm_fast", "vlm_strong"]
+    device.backend.act.assert_not_called()
+
+
+def test_invalid_fast_response_can_finish_with_strong_model(rig):
+    device, config = rig
+    config["profiles"]["local"]["strong_model"] = "other"
+    client.predict.side_effect = [client.InvalidAction(), {"kind": "finish", "text": "开启"}]
+    result = cli.execute("run", goal="只读状态", max_steps=1)
+    assert result["status"] == "completed" and result["summary"] == "开启"
+    assert result["route_breakdown"]["vlm_strong"] == 1
+    assert all(call.args[0]["is_local"] for call in client.predict.await_args_list)
+    device.backend.act.assert_not_called()
+
+
+@pytest.mark.parametrize("action", [
+    {"kind": "takeover"},
+    {"kind": "type", "text": "123456"},
+])
+def test_read_only_never_retries_sensitive_actions(rig, action):
+    device, config = rig
+    config["profiles"]["local"]["strong_model"] = "other"
+    client.predict.return_value = action
+    result = cli.execute("run", goal="只读状态")
+    assert result["status"] == "paused_takeover"
+    client.predict.assert_awaited_once()
+    device.backend.act.assert_not_called()
+
+
+def test_read_only_conflict_without_other_model_stops(rig):
+    device, _ = rig
+    client.predict.return_value = {"kind": "tap", "points": [10, 20]}
+    result = cli.execute("run", goal="read-only status", auto_confirm=True)
+    assert result["status"] == "paused_takeover"
+    client.predict.assert_awaited_once()
+    device.backend.act.assert_not_called()

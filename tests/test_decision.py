@@ -222,6 +222,9 @@ def test_openai_json_decision_adapter_and_privacy_lock():
         )
     assert done["kind"] == "finish" and done["text"] == "蓝牙已开启"
 
+    with _patch_client(make_transport('{"safety_red":0,"goal_done":1,"summary":" "}')):
+        assert asyncio.run(decide(cfg, Privacy(cfg), "查看状态", "com.demo", [], items, IMG)) is None
+
     # 3. Safety red overrides even if choice is malformed
     with _patch_client(make_transport('{"safety_red":0.88,"choice":123}')):
         red = asyncio.run(decide(cfg, Privacy(cfg), "付款", "com.demo", [], items, IMG))

@@ -665,10 +665,20 @@ def _parse_generic_openai(
     frame_size: tuple[int, int],
     marks: dict[int, tuple[int, int]] | None,
 ) -> dict[str, Any]:
+    body = _strip_fence(raw)
     try:
-        obj = json.loads(_strip_fence(raw))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid generic_openai JSON: {raw!r}") from exc
+        obj = json.loads(body)
+    except json.JSONDecodeError:
+        # Some gateways emit Python-style dicts. Never recover executable actions.
+        if not body.startswith("{") or len(body) > 16384:
+            raise ValueError("Invalid generic_openai JSON") from None
+        try:
+            obj = _ast_literal(ast.parse(body, mode="eval").body)
+            json.dumps(obj, allow_nan=False)
+        except (SyntaxError, ValueError, TypeError, RecursionError) as exc:
+            raise ValueError("Invalid finish literal") from exc
+        if not isinstance(obj, dict) or obj.get("action") != "finish":
+            raise ValueError("Only finish can use non-JSON literals")
     if not isinstance(obj, dict):
         raise ValueError("generic_openai output must be a JSON object")
 
@@ -702,8 +712,14 @@ def _parse_generic_openai(
         res["text"] = app
     elif action == "finish":
         res["kind"] = "finish"
-        if "text" in obj and obj["text"] is not None:
-            res["text"] = _require_str(obj["text"], "text")
+        for field in ("text", "answer", "brief"):
+            if obj.get(field) is not None:
+                text = _require_str(obj[field], field).strip()
+                if text:
+                    res["text"] = text
+                    break
+        if "text" not in res and not obj.get("data"):
+            raise ValueError("Empty finish result")
     elif action == "takeover":
         res["kind"] = "takeover"
         if "text" in obj and obj["text"] is not None:
