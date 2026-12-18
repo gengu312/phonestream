@@ -165,7 +165,7 @@ See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider th
 | :--- | :--- | :--- | :--- |
 | 1. System Settings (Bluetooth) / 系统设置蓝牙 | `30.67 s` (median VLM `15.34 s`, 100%) | `12.85 s` (`deeplink: 1`, VLM `11.55 s`, 100%) | **-58.1%** elapsed (`1.33×` visual) |
 | 2. WeChat Chinese Search / 微信中文搜索 | `44.41 s` (median VLM `15.70 s`, 100%) | `39.50 s` (median VLM `10.77 s`, 100%, IME restored) | **-11.1%** elapsed (`1.46×` visual) |
-| 3. E-commerce Search & Price Check / 电商搜词看价 | Blocked by JD CAPTCHA (`京东验证`) | Blocked by JD CAPTCHA (`京东验证`) | 待人工过验证后补测 (Pending) |
+| 3. E-commerce Search & Price Check / 电商搜词看价 | `43.50 s` (median VLM `14.33 s`, 100%) | `59.51 s` (median VLM `9.24 s`, 3 replans, 100%) | **+36.8%** elapsed (`1.55×` per-step VLM, bottlenecked by Replan) |
 
 ---
 
