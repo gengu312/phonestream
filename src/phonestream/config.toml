@@ -82,3 +82,15 @@ images = false
 is_local = false
 timeout_ms = 1200
 max_tokens = 256
+
+# Opt-in visual model routing. Only explicitly listed profiles are eligible.
+[routing]
+enabled = false
+profiles = []
+local_only = false
+discover = true
+discovery_timeout_ms = 1200
+timeout_ms = 20000
+max_attempts = 3
+cooldown_s = 30
+escalate_after_stalls = 2

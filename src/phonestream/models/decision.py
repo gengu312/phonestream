@@ -173,7 +173,9 @@ async def decide(config, privacy, goal, package, history, items, image):
     if options["enabled"] not in (True, "auto"):
         return None
     privacy.observe(package, goal)
-    locked = privacy.sensitive and privacy.rules["sensitive_app_policy"] == "enforce_local"
+    locked = privacy.local_only or (
+        privacy.sensitive and privacy.rules["sensitive_app_policy"] == "enforce_local"
+    )
     profile = config["decision_profiles"].get(options.get("profile"))
     if not profile:
         return None

@@ -9,6 +9,8 @@ class Privacy:
         self.profiles = config["profiles"]
         self.name = profile or config["general"]["default_profile"]
         self.rules = config["privacy"]
+        routing = config.get("routing", {})
+        self.local_only = routing.get("enabled") and routing.get("local_only")
         self.allow = allow_cloud_sensitive
         self.sensitive = False
         self.warnings = set()
@@ -28,6 +30,8 @@ class Privacy:
 
     def select(self):
         profile = self.profiles[self.name]
+        if self.local_only and not local(profile):
+            raise RuntimeError("Local-only routing cannot use a remote profile")
         policy = self.rules["sensitive_app_policy"]
         if self.sensitive and not local(profile) and policy != "off":
             if policy == "enforce_local" and not self.allow:

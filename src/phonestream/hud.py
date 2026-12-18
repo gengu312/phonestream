@@ -130,7 +130,7 @@ HUD_HTML = """<!doctype html>
         <button id="startBtn">启动</button>
       </div>
       <div class="row">
-        <input id="profileInput" type="text" placeholder="Profile（留空走默认，如 magpie_cloud / local）" />
+        <input id="profileInput" type="text" placeholder="Profile（留空按配置路由，填名称固定模型组）" />
         <label class="chk"><input id="guideChk" type="checkbox" /> 只标注不点击</label>
         <label class="chk"><input id="touchChk" type="checkbox" checked /> 触屏即接管</label>
       </div>

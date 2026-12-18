@@ -162,6 +162,47 @@ is_local = false
 要启用该示例，先换成网关实际地址，在环境里设置对应密钥，再将上面的 `[decision].profile` 设为 `"custom"`。默认不发送图像或候选文本到云端。敏感或未知前台受本地锁保护，`--allow-cloud-sensitive` 只作用于 VLM。识别可能漏字或误报，全屏关键词命中会保守暂停。
 Cloud decisions are opt-in. With the local lock active, sensitive contexts can use only a local decision backend, even with a VLM exception. OCR can miss text. Never rely solely on the keyword check to authorize consequential actions.
 
+### Dynamic vision routing / 动态视觉模型路由
+
+Routing is off by default. Add the following to your private config, replacing both example URLs and model IDs. Use only providers you trust with screen images and action history. Each entry has its own credentials, adapter and request options. No vendor SDK or shared gateway is required.
+
+```toml
+[routing]
+enabled = true
+profiles = ["primary", "backup", "local"]
+local_only = false
+discover = true
+discovery_timeout_ms = 1200
+timeout_ms = 20000
+max_attempts = 3
+cooldown_s = 30
+escalate_after_stalls = 2
+
+[profiles.primary]
+base_url = "https://primary.example.org/v1"
+api_key = "${PRIMARY_API_KEY}"
+adapter = "generic_openai"
+fast_model = "vision-small"
+strong_model = "vision-large"
+is_local = false
+
+[profiles.backup]
+base_url = "https://backup.example.org/v1"
+api_key = "${BACKUP_API_KEY}"
+adapter = "generic_openai"
+fast_model = "backup-vision"
+strong_model = "backup-vision"
+is_local = false
+discover = false
+```
+
+- 不指定 Profile 时，CLI、MCP 和 HTTP 会话共用这套路由。显式传入 `--profile NAME` 或 `profile` 则固定视觉配置，仍遵守隐私限制。Tier 1.5 文字决策单独配置，默认关闭。
+- `profiles` 是允许接收画面的候选清单（1–16 项）。仅支持 HTTPS 或本机回环地址。使用已有的 `local` 前请确认本地模型已配置。只需本地推理时，设置 `profiles = ["local"]` 和 `local_only = true`。此模式也限制手动选择和文字决策。转发到云端的本机代理必须标为 `is_local = false`。
+- 首次视觉请求前先按隐私规则过滤，再并发查询候选的 `GET /models`，只使用清单和目录的交集。目录仅在本次会话缓存。接口返回 404、405、501 或配置 `discover = false` 时直接使用指定模型。目录不证明模型支持图像，请自行填写视觉模型 ID。
+- 初始按清单顺序，同一会话后续按近期推理耗时和有效响应率排序。两次连续停滞默认升级到强模型。模型输出无效时跳过其他快模型，拒绝或人工接管信号立即停止。成功率只统计可用预测，不能衡量任务是否完成。
+- `max_attempts` 限制每步视觉推理次数（含首次），`timeout_ms` 限制每次耗时。连接故障、超时、HTTP 404/408/429 或 5xx 会暂时跳过该配置。视觉推理返回 401/403 时停止。所有候选不可用时结束任务，绝不扩大清单。
+- 在 `step_timings` 查看成功预测的 `profile`、`model` 和 `attempts`。统计不写入跨会话数据库，恢复会话时重新计算。设置 `enabled = false` 即恢复原有配置。
+
 ### MCP
 
 ```json

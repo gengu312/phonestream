@@ -11,6 +11,7 @@ import httpx
 
 from phonestream.models import client, decision
 from phonestream.perception import ocr
+from phonestream.router.dynamic import DynamicRouter
 from phonestream.router.policy import Privacy, Router
 from phonestream.router.registry import DeepLinkRegistry
 from phonestream.transport.device import FrameDiffWatcher
@@ -53,6 +54,11 @@ class Session:
         self.registry = DeepLinkRegistry()
         self.privacy = Privacy(
             config, options.get("profile"), options.get("allow_cloud_sensitive", False)
+        )
+        self.dynamic = (
+            DynamicRouter(config, self.privacy)
+            if config.get("routing", {}).get("enabled") and not options.get("profile")
+            else None
         )
         self.hook = (
             TrajectoryHook(self.path / "trajectory.jsonl") if self.general["trajectory"] else None
@@ -162,7 +168,7 @@ class Session:
                     "kind": "finish",
                     "text": "\n".join(i["text"] for i in nodes or items),
                 }
-        profile = self.privacy.select()
+        profile = self.dynamic.settings if self.dynamic else self.privacy.select()
         tier = self.router.tier(profile)
         read_only = re.search(
             r"只读|禁止任何操作|(?:不要|禁止|不得)(?:点击|操作)|保持原状|"
@@ -188,23 +194,30 @@ class Session:
                     return "decision_fast", {"kind": "takeover", "text": "Sensitive action"}
                 self.privacy.warnings.add("Rejected decision action for read-only goal.")
 
-        # Retry only a rejected prediction, never a transport error or a takeover.
-        while True:
-            try:
-                action = await self.interruptible(
-                    client.predict(profile, tier, self.goal, self.history, image, items, self.general)
-                )
-                if not conflicts(action):
-                    break
-                if classify(action, items, self.goal) == "red":
-                    return tier, {"kind": "takeover", "text": "Sensitive action"}
+        async def predict(candidate, route):
+            result = await client.predict(
+                candidate, route, self.goal, self.history, image, items, self.general
+            )
+            if conflicts(result):
+                if classify(result, items, self.goal) == "red":
+                    return {"kind": "takeover", "text": "Sensitive action"}
                 raise client.InvalidAction("Action conflicts with read-only goal")
-            except client.InvalidAction as exc:
-                strong = profile.get("strong_model")
-                if tier != "vlm_fast" or not strong or strong == profile["fast_model"]:
-                    return tier, {"kind": "takeover", "text": str(exc)}
-                self.privacy.warnings.add("Rejected fast action. Retried with strong model.")
-                tier = "vlm_strong"
+            return result
+
+        if self.dynamic:
+            tier, action = await self.interruptible(self.dynamic.predict(tier, predict))
+        else:
+            # Pinned profiles retain the original single strong-model retry.
+            while True:
+                try:
+                    action = await self.interruptible(predict(profile, tier))
+                    break
+                except client.InvalidAction as exc:
+                    strong = profile.get("strong_model")
+                    if tier != "vlm_fast" or not strong or strong == profile["fast_model"]:
+                        return tier, {"kind": "takeover", "text": str(exc)}
+                    self.privacy.warnings.add("Rejected fast action. Retried with strong model.")
+                    tier = "vlm_strong"
         if action["kind"] == "launch":
             action = self.registry.resolve(action["text"])
             if not action:
@@ -267,6 +280,8 @@ class Session:
             self.pending = None
             return self.finish("paused_takeover", "Sensitive goal or screen")
         plan_start = time.monotonic()
+        if self.dynamic:
+            self.dynamic.last_choice = {}
         if self.pending:
             if (
                 self.pending["package"] != package
@@ -281,6 +296,7 @@ class Session:
         else:
             route, action = await self.plan(package, image, items)
         plan_ms = round((time.monotonic() - plan_start) * 1000)
+        choice = self.dynamic.last_choice if self.dynamic else {}
         self.control()
         risk = classify(action, items, self.goal)
         self.counts[route] += 1
@@ -294,12 +310,13 @@ class Session:
             points=action.get("points"),
             frame_size=list(image.size),
             guard_level=risk,
+            **choice,
         )
         if action["kind"] == "takeover":
             return self.finish("paused_takeover", "Model requested manual takeover")
         if action["kind"] == "finish" and not action.get("uncertain"):
             self.timings.append(
-                dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms)
+                dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms, **choice)
             )
             data = action.get("data", {})
             return self.finish(
@@ -309,7 +326,7 @@ class Session:
             )
         if self.options.get("guide_only"):
             self.timings.append(
-                dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms)
+                dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms, **choice)
             )
             guide_data = dict(
                 guide_only=True,
@@ -393,7 +410,7 @@ class Session:
         self._cached_obs = (next_pkg, next_img, next_items, after)
         self.router.update(before, action, after)
         self.timings.append(
-            dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms)
+            dict(route=route, ms=round((time.monotonic() - start) * 1000), plan_ms=plan_ms, **choice)
         )
         if self.hook:
             self.hook.record(
