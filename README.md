@@ -105,14 +105,14 @@ pstream bench --json
 # Start the stdio MCP server
 pstream mcp
 
-# Optional advanced mode: loopback HTTP/SSE event broadcaster (127.0.0.1 + bearer token)
-pstream serve [--port 8765]
+# Optional advanced mode: loopback HTTP/SSE event server + zero-drift Live HUD (/ui)
+pstream serve [--port 8765] [--open]
 ```
 
 > **Optional Interactive Extensions (Opt-In) / 可选进阶交互能力（默认关闭，零侵入原有功能）**:
 > - `--guide-only`: Plans actions and emits target coordinates (`GuideAnnotation`) without injecting any touch/input into the phone.
 > - `--touch-takeover`: Watches physical touchscreen `/dev/input/eventX` (`adb shell getevent`) and immediately pauses (`paused_takeover`) whenever a human finger touches the screen.
-> - `pstream serve` & async MCP (`phone_start_run` / `phone_session_status`): Streams live `EventBus` events over loopback SSE (`127.0.0.1` + per-run bearer token) for HUD overlays or voice frontends.
+> - `pstream serve [--open]` & async MCP (`phone_start_run` / `phone_session_status`): Streams live `EventBus` events over loopback SSE (`127.0.0.1` + per-run bearer token), serves a self-contained offline SVG overlay HUD at `/ui` (live frame + click rings + swipe trajectories + yellow/red buttons + voice/text override bar), and exposes `POST /sessions/{id}/voice` for external voice frontends.
 
 ---
 

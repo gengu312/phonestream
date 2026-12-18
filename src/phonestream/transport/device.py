@@ -131,7 +131,7 @@ class FrameDiffWatcher:
     def difference(a, b):
         return ImageStat.Stat(ImageChops.difference(a, b)).mean[0]
 
-    def wait(self, stream, initial, timeout=2.5, after_action=True):
+    def wait(self, stream, initial, timeout=2.5, after_action=True, min_settle=0.85):
         end = time.monotonic() + timeout
         previous = self.sample(initial)
         frame = initial
@@ -150,7 +150,8 @@ class FrameDiffWatcher:
                 stable += 1
             elapsed = time.monotonic() - start
             if stable >= needed and (
-                not after_action or (elapsed >= 0.85 and (changed or elapsed >= 0.95))
+                not after_action
+                or (elapsed >= min_settle and (changed or elapsed >= min_settle + 0.1))
             ):
                 return frame, True
             previous = current

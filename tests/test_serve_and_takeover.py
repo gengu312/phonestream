@@ -151,10 +151,40 @@ def test_loopback_event_server_auth_sse_and_override(monkeypatch, tmp_path):
                 st = await http.get(f"{base}/sessions/{sid}", headers=headers)
                 assert st.status_code == 200
                 assert st.json()["status"] == "completed"
+
+                ui = await http.get(f"{base}/ui?token=secret-token")
+                assert ui.status_code == 200
+                assert "PhoneStream Live HUD" in ui.text
+
+                frame = await http.get(f"{base}/sessions/{sid}/frame.jpg?token=secret-token")
+                assert frame.status_code == 200
+                assert frame.headers["content-type"] == "image/jpeg"
+                assert frame.content[:2] == b"\xff\xd8"
         finally:
             await srv.close()
 
     asyncio.run(exercise())
+
+
+def test_voice_transcript_overrides_running_session(monkeypatch, tmp_path):
+    monkeypatch.setattr(store, "STATE", tmp_path)
+    config = load(tmp_path / "empty")
+    device = Mock()
+    device.adb.serial = "fake"
+    device.focus.return_value = "com.example.app"
+    device.frame.return_value = Image.new("RGB", (100, 200), "white")
+    monkeypatch.setattr(ocr, "read", Mock(return_value=[dict(text="搜索", bounds=[5, 20, 35, 40])]))
+    bus = EventBus()
+
+    async def slow_predict(*args):
+        bus.submit(ControlEvent("VoiceTranscriptChunk", "点击搜索"))
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(client, "predict", slow_predict)
+    session = Session(store.new_id(), Controls(device, config), config, {"goal": "浏览"}, bus=bus)
+    res = asyncio.run(asyncio.wait_for(session.run(), 2))
+    assert res["status"] == "completed"
+    device.backend.act.assert_called_once()
 
 
 def test_cli_parser_accepts_optional_m51_flags():
@@ -162,5 +192,5 @@ def test_cli_parser_accepts_optional_m51_flags():
     args = p.parse_args(["run", "测试", "--guide-only", "--touch-takeover", "--json"])
     assert args.guide_only is True
     assert args.touch_takeover is True
-    srv_args = p.parse_args(["serve", "--port", "9001"])
-    assert srv_args.command == "serve" and srv_args.port == 9001
+    srv_args = p.parse_args(["serve", "--port", "9001", "--open"])
+    assert srv_args.command == "serve" and srv_args.port == 9001 and srv_args.open is True

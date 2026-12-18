@@ -21,9 +21,10 @@ from .core.actions import Controls
 from .core.events import ControlEvent, EventBus
 from .core.session import Session
 from .core.store import folder, new_id
+from .hud import HUD_HTML
 from .transport.adb import Adb
 from .transport.daemon import root_for
-from .transport.device import Device
+from .transport.device import Device, jpeg, scaled
 from .transport.touch import TouchTakeoverWatcher
 
 
@@ -42,6 +43,7 @@ class ManagedRun:
         self.bus = bus
         self.status = "running"
         self.result = None
+        self.latest_jpeg: bytes | None = None
         self.events: deque[dict] = deque(maxlen=64)
         self.task: asyncio.Task | None = None
 
@@ -72,6 +74,9 @@ class AsyncSessionManager:
             try:
                 while True:
                     event = await queue.get()
+                    if event.kind == "FrameUpdated" and event.data.get("frame") is not None:
+                        with suppress(Exception):
+                            run.latest_jpeg = jpeg(scaled(event.data["frame"], 540), 75)
                     run.events.append(serialize_event(event))
                     if event.kind == "SessionFinished":
                         break
@@ -133,6 +138,16 @@ class AsyncSessionManager:
         run.bus.submit(ControlEvent("StepOverride" if goal else "UserInterrupt", goal or ""))
         return {"status": "completed", "session_id": sid, "summary": "Override queued" if goal else "Interrupt queued"}
 
+    def voice(self, sid: str, transcript: str) -> dict:
+        run = self.runs.get(sid)
+        if not run or run.status != "running":
+            raise ValueError("Session is not running")
+        text = transcript.strip()
+        if not text:
+            raise ValueError("Empty voice transcript")
+        run.bus.submit(ControlEvent("VoiceTranscriptChunk", text))
+        return {"status": "completed", "session_id": sid, "summary": "Voice override queued"}
+
     def status(self, sid: str) -> dict:
         run = self.runs.get(sid)
         if not run:
@@ -160,17 +175,23 @@ class LoopbackEventServer:
         return bool(supplied) and hmac.compare_digest(supplied, self.token)
 
     @staticmethod
-    async def _send_json(writer, code: int, reason: str, body: dict):
-        raw = json.dumps(body, ensure_ascii=False).encode("utf8")
+    async def _send_bytes(writer, code: int, reason: str, content_type: str, raw: bytes):
         head = (
             f"HTTP/1.1 {code} {reason}\r\n"
-            "Content-Type: application/json; charset=utf-8\r\n"
+            f"Content-Type: {content_type}\r\n"
             f"Content-Length: {len(raw)}\r\n"
             "Cache-Control: no-store\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")
         writer.write(head + raw)
         await writer.drain()
+
+    @staticmethod
+    async def _send_json(writer, code: int, reason: str, body: dict):
+        raw = json.dumps(body, ensure_ascii=False).encode("utf8")
+        await LoopbackEventServer._send_bytes(
+            writer, code, reason, "application/json; charset=utf-8", raw
+        )
 
     async def _stream_sse(self, writer, sid: str):
         run = self.manager.runs.get(sid)
@@ -250,6 +271,10 @@ class LoopbackEventServer:
                     "OK",
                     {"status": "ok", "active_session": self.manager.active_session_id()},
                 )
+            elif method == "GET" and path in {"/", "/ui"}:
+                await self._send_bytes(
+                    writer, 200, "OK", "text/html; charset=utf-8", HUD_HTML.encode("utf8")
+                )
             elif method == "POST" and path == "/sessions":
                 goal = str(body.get("goal") or "").strip()
                 if not goal:
@@ -274,8 +299,18 @@ class LoopbackEventServer:
                     await self._send_json(writer, 200, "OK", self.manager.status(sid))
                 elif len(segments) == 2 and segments[1] == "events" and method == "GET":
                     await self._stream_sse(writer, sid)
+                elif len(segments) == 2 and segments[1] == "frame.jpg" and method == "GET":
+                    run = self.manager.runs.get(sid)
+                    if not run or not run.latest_jpeg:
+                        await self._send_json(writer, 404, "Not Found", {"error": "Frame not ready"})
+                    else:
+                        await self._send_bytes(writer, 200, "OK", "image/jpeg", run.latest_jpeg)
                 elif len(segments) == 2 and segments[1] == "override" and method == "POST":
                     await self._send_json(writer, 200, "OK", self.manager.override(sid, body.get("goal")))
+                elif len(segments) == 2 and segments[1] == "voice" and method == "POST":
+                    await self._send_json(
+                        writer, 200, "OK", self.manager.voice(sid, str(body.get("transcript") or ""))
+                    )
                 elif len(segments) == 2 and segments[1] == "resume" and method == "POST":
                     resumed_sid = await self.manager.resume(sid, bool(body.get("auto_confirm", False)))
                     await self._send_json(writer, 202, "Accepted", {"status": "running", "session_id": resumed_sid})
@@ -305,20 +340,27 @@ class LoopbackEventServer:
             self.server = None
 
 
-def serve(port: int = 8765):
+def serve(port: int = 8765, open_ui: bool = False):
     async def _run():
         srv = LoopbackEventServer()
         bound = await srv.start(port=port)
+        base = f"http://127.0.0.1:{bound}"
+        ui_url = f"{base}/ui?token={srv.token}"
         print(
             json.dumps(
                 {
                     "status": "listening",
-                    "url": f"http://127.0.0.1:{bound}",
+                    "url": base,
+                    "ui_url": ui_url,
                     "token": srv.token,
                 }
             ),
             flush=True,
         )
+        if open_ui:
+            import webbrowser
+
+            webbrowser.open(ui_url)
         try:
             async with srv.server:
                 await srv.server.serve_forever()

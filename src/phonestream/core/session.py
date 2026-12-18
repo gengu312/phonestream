@@ -91,8 +91,8 @@ class Session:
                 raise InterruptedError
             if event.kind == "HumanTouchTakeover":
                 raise HumanTakeover(event.text)
-            if event.kind == "StepOverride":
-                self.goal = self.options["goal"] = event.text
+            if event.kind in {"StepOverride", "VoiceTranscriptChunk"} and event.text.strip():
+                self.goal = self.options["goal"] = event.text.strip()
                 self.first = True
                 self.resolved = False
                 self.history = []
@@ -336,8 +336,9 @@ class Session:
         )
         self.first = False
         self.history.append(action)
+        settle = 0.40 if action["kind"] in {"back", "home", "swipe", "wait"} else 0.85
         _, idle = await asyncio.to_thread(
-            self.controls.watcher.wait, self.device, image, self.controls.timeout
+            self.controls.watcher.wait, self.device, image, self.controls.timeout, True, settle
         )
         if idle:
             self.bus.publish("IdleDetected")
