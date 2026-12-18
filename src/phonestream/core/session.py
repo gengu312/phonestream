@@ -9,7 +9,7 @@ from copy import copy
 
 import httpx
 
-from phonestream.models import client, decision
+from phonestream.models import client, decision, local_decision
 from phonestream.perception import ocr
 from phonestream.router.dynamic import DynamicRouter
 from phonestream.router.policy import Privacy, Router
@@ -85,6 +85,7 @@ class Session:
         self.duplex = options.get("duplex", False)
         self.prefetch = None
         self.metrics = dict(attempted=0, reused=0, stale=0, predictions=0)
+        self.model_calls = dict(decision=0, vision=0)
         self.held = False
         self.question = None
         self.remaining = 0
@@ -183,9 +184,11 @@ class Session:
             raise SensitiveQuestion
         self.control()
         try:
+            profile = self.privacy.select()
+            self.model_calls["vision"] += 1
             result = await self.interruptible(
                 client.predict(
-                    self.privacy.select(), "vlm_fast", "只读，直接回答问题，禁止操作：" + question,
+                    profile, "vlm_fast", "只读，直接回答问题，禁止操作：" + question,
                     [], image, items, self.general,
                 ),
                 image,
@@ -320,9 +323,19 @@ class Session:
                     "kind": "finish",
                     "text": "\n".join(i["text"] for i in nodes or items),
                 }
+        options = self.config["decision"]
+        query = local_decision.is_query(self.goal)
+        if query and options["enabled"] in (True, "auto") and options.get("local_rules", True):
+            local_answer = await asyncio.to_thread(
+                local_decision.resolve, self.goal, package, items, self.controls.reader
+            )
+            if local_answer:
+                if await asyncio.to_thread(self.device.focus) != package:
+                    raise Replan
+                return "decision_fast", local_answer
         profile = self.dynamic.settings if self.dynamic else self.privacy.select()
         tier = (router or self.router).tier(profile)
-        read_only = re.search(
+        read_only = query or re.search(
             r"只读|禁止任何操作|(?:不要|禁止|不得)(?:点击|操作)|保持原状|"
             r"\bread[- ]only\b|\bdo not (?:tap|click|interact)\b", self.goal, re.I
         )
@@ -335,7 +348,8 @@ class Session:
             if not candidates and self.config["decision"].get("profile"):
                 candidates = await asyncio.to_thread(self.controls.tree, image, 0.15)
             action = await decision.decide(
-                self.config, self.privacy, self.goal, package, self.history, candidates, image
+                self.config, self.privacy, self.goal, package, self.history, candidates, image,
+                calls=self.model_calls,
             )
             if action:
                 if not conflicts(action):
@@ -346,6 +360,7 @@ class Session:
 
         async def predict(candidate, route):
             self.metrics["predictions"] += 1
+            self.model_calls["vision"] += 1
             result = await client.predict(
                 candidate, route, self.goal, self.history, image, items, self.general
             )
@@ -412,6 +427,7 @@ class Session:
             steps=sum(self.counts.values()),
             elapsed_ms=elapsed,
             route_breakdown=self.counts,
+            model_calls=self.model_calls,
             screenshots=shots,
             takeover_reason=summary if paused else None,
             warnings=sorted(self.privacy.warnings),

@@ -32,7 +32,7 @@ PhoneStream 为上层 AI Agent 提供统一的 Android 感知与操控接口，�
 - **Layered Routing / 分层路由**:
   - **Tier 0**: DeepLink / Android Intent (`router/deeplinks.toml`)
   - **Tier 1**: Deterministic OCR / UI Tree fast path
-  - **Tier 1.5 (Optional)**: System One decision layer (`[decision]` in `config.toml`; runs after OCR and before VLM, automatically skipped when unconfigured)
+  - **Tier 1.5 (Optional)**: System One runs read-only local rules after OCR. A decision model is opt-in via `[decision].profile`.
   - **Tier 2 / Tier 3**: Fast VLM → Strong VLM escalation on stalls (`autoglm`, `qwen_vl`, `generic_openai` with optional `som`)
 - **Safety & Privacy / 安全与隐私**:
   - Three-level guardrail (`green` / `yellow` / `red`): red actions (payment, transfer, checkout, password, OTP, biometrics, sensitive permissions) always pause (`paused_takeover`, exit code `2`) and are never auto-approved.
@@ -143,11 +143,16 @@ local_fallback_profile = "local"
 
 [decision]
 # Tier 1.5 optional System One decision layer (after OCR, before VLM).
-# Leave profile = "" to skip automatically.
+# Leave profile = "" to skip model-backed decisions only.
+local_rules = true
 enabled = "auto"
 profile = ""                      # opt-in: laya | jev | decider | decider_flash | openai_fast
 timeout_ms = 350
 ```
+
+本地 System One 支持“屏幕上有没有「蓝牙」？”这类带引号的文字存在性查询，以及 Android 系统设置中的蓝牙、WLAN、飞行模式开关状态读取。其他系统开关可按完整名称提问，例如“查看「自动旋转」开关状态”。前者只在 OCR 完整匹配且置信度至少 0.90 时回答“有”，后者要求原生控件提供明确的勾选状态。无法确认时沿用模型回退，不会点击开关试探。设置 `local_rules = false` 可关闭本地规则。
+
+`route_breakdown.decision_fast` 包含本地规则和决策模型命中。结果中的 `extracted_data.source` 标记本地证据来源（`ui_switch` 或 `ocr_exact`）。`model_calls.decision` 和 `model_calls.vision` 分别记录本次运行发起的决策和视觉推理尝试，包括失败、取消和重试，不是服务端计费记录。
 
 Use the [bundled defaults](src/phonestream/config.toml) for model names and environment variable references. Select `laya` for Ollaya on loopback port 11435. For a compatible gateway, set its full endpoint and its own environment variable. Example for a separately configured gateway:
 

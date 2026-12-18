@@ -101,6 +101,7 @@ def run_current(adb, case, config):
         elapsed_ms=result["elapsed_ms"],
         visual_ms=[t["ms"] for t in result["step_timings"] if t["route"].startswith("vlm_")],
         routes=result["route_breakdown"],
+        model_calls=result["model_calls"],
         answer=result["summary"][:512],
         screenshots=result["screenshots"],
         transport=type(controls.device.backend).__name__,

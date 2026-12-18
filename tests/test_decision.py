@@ -95,6 +95,9 @@ def test_image_payload_and_252_plus_3_criteria_cap():
     body = seen[0][1]
     assert isinstance(body["state"], list) and len(body["state"]) == 2
     assert body["state"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    state = json.loads(body["state"][0])
+    assert state["bounds"]["e0"] == [9, 8, 102, 50]
+    assert state["bounds"].keys() == state["elements"].keys()
     criteria = body["questions"]["next_element"]["criteria"]
     assert len(criteria) == 255
     assert {"need_vision", "scroll_down", "back"} <= set(criteria)

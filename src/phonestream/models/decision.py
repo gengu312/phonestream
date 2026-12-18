@@ -101,6 +101,7 @@ class SystemOneDecisionClient:
             "Rules: safety_red in [0,1] (>=0.7 if payment/order/transfer/password/OTP/biometrics/sensitive permission); "
             "goal_done in [0,1] (>=0.9 ONLY when goal result is visibly complete in elements, with concise 1-sentence summary); "
             "choice MUST be one key from criteria (e0..eN to tap that element, back, scroll_down, or need_vision if typing/icon/visual layout is required). "
+            "Bounds are [left,top,right,bottom] on a 0-1000 grid. Use row alignment to disambiguate labels. "
             "For read-only requests never tap. If switch state is not explicit, choose need_vision with goal_done=0. "
             "Use confidence in [0,1]; if unsure choose need_vision with confidence 0.0."
         )
@@ -168,7 +169,7 @@ class SystemOneDecisionClient:
         return result
 
 
-async def decide(config, privacy, goal, package, history, items, image):
+async def decide(config, privacy, goal, package, history, items, image, *, calls=None):
     options = config["decision"]
     if options["enabled"] not in (True, "auto"):
         return None
@@ -207,6 +208,11 @@ async def decide(config, privacy, goal, package, history, items, image):
             steps=len(history),
             recent=[a["kind"] for a in history[-4:]],
             elements=labels,
+            # Preserve layout for text-only models without sending screenshots.
+            bounds={
+                key: [round(1000 * x / image.size[i % 2]) for i, x in enumerate(item["bounds"])]
+                for key, item in candidates.items() if len(item.get("bounds", [])) == 4
+            },
         ),
         ensure_ascii=False,
     )
@@ -231,6 +237,8 @@ async def decide(config, privacy, goal, package, history, items, image):
     timeout_ms = profile.get("timeout_ms", options["timeout_ms"])
     try:
         client = SystemOneDecisionClient(profile, timeout_ms / 1000)
+        if calls is not None:
+            calls["decision"] += 1
         result = await client.ask(state, questions)
         if result["safety_red"]["noul"] >= options["red_threshold"]:
             return {"kind": "takeover", "text": "System One safety alert"}

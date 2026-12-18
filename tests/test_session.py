@@ -416,3 +416,81 @@ def test_no_second_prefetch_after_miss(rig):
     asyncio.run(session.settle(device.frame(), None, {"kind": "tap"}, True))
     assert "on_stable" not in controls.watcher.wait.call_args.kwargs
     client.predict.assert_not_awaited()
+
+
+@pytest.mark.parametrize("checked, expected", [("true", "开"), ("false", "关")])
+def test_system_one_switch_skips_both_models(rig, checked, expected):
+    device, config = rig
+    config["decision"]["profile"] = "laya"
+    device.focus.return_value = "com.android.settings"
+    ocr.read.return_value = [dict(text="蓝牙", bounds=[5, 20, 35, 40], confidence=0.99)]
+    device.adb.run.return_value = f"""<hierarchy>
+        <node text="蓝牙" package="com.android.settings" bounds="[8,20][60,40]"/>
+        <node class="android.widget.Switch" package="com.android.settings"
+              checkable="true" enabled="true" checked="{checked}" bounds="[70,15][99,45]"/>
+        </hierarchy>""".encode()
+    result = cli.execute("run", goal="查看蓝牙当前状态，只读，禁止点击或修改，只回答一个字开或关")
+    assert result["summary"] == expected
+    assert result["model_calls"] == {"decision": 0, "vision": 0}
+    assert result["route_breakdown"]["decision_fast"] == 1
+    assert result["extracted_data"]["enabled"] is (checked == "true")
+    decision.SystemOneDecisionClient.ask.assert_not_awaited()
+    client.predict.assert_not_awaited()
+    device.backend.act.assert_not_called()
+
+
+@pytest.mark.parametrize("goal,confidence,enabled,hit", [
+    ("屏幕上有没有「搜索」？", 0.99, True, True),
+    ("页面是否显示文字“搜索”", 0.99, True, True),
+    ("屏幕上有没有「搜索」？", 0.8, True, False),
+    ("屏幕上有没有「搜」？", 0.99, True, False),
+    ("屏幕上有没有「搜索」？", 0.99, False, False),
+    ("屏幕上有没有「搜索」，然后返回", 0.99, True, False),
+])
+def test_system_one_exact_evidence(rig, goal, confidence, enabled, hit):
+    _, config = rig
+    config["decision"]["local_rules"] = enabled
+    ocr.read.return_value[0]["confidence"] = confidence
+    result = cli.execute("run", goal=goal)
+    assert result["model_calls"]["vision"] == int(not hit)
+    assert result["route_breakdown"]["decision_fast"] == int(hit)
+
+
+def test_system_one_ambiguous_switch_does_not_infer_or_tap(rig):
+    device, config = rig
+    config["decision"]["profile"] = "laya"
+    device.focus.return_value = "com.android.settings"
+    ocr.read.return_value = [dict(text="蓝牙", bounds=[5, 20, 35, 40], confidence=1)]
+    node = ('<node class="android.widget.Switch" text="蓝牙" package="com.android.settings" '
+            'checkable="true" checked="true" enabled="true" bounds="[5,20][35,40]"/>')
+    device.adb.run.return_value = ("<hierarchy>" + node * 2 + "</hierarchy>").encode()
+    decision.SystemOneDecisionClient.ask.return_value = dict(
+        safety_red={"noul": 0}, goal_done={"noul": 0},
+        next_element={"choice": "e0", "confidence": 1},
+    )
+    client.predict.return_value = {"kind": "tap", "points": [10, 20]}
+    result = cli.execute("run", goal="查看蓝牙状态")
+    assert result["model_calls"] == {"decision": 1, "vision": 1}
+    assert result["status"] == "paused_takeover"
+    device.backend.act.assert_not_called()
+
+
+@pytest.mark.parametrize("goal,hit", [
+    ("查看「自动旋转」开关状态", True),
+    ("查看「自动旋转」开关状态，然后返回", False),
+    ("查看「自动旋转」开关状态，并关闭它", False),
+    ("查看「自动」开关状态", False),
+])
+def test_named_switch_requires_complete_read_goal(rig, goal, hit):
+    device, _ = rig
+    device.focus.return_value = "com.android.settings"
+    ocr.read.return_value = [dict(text="自动旋转", bounds=[5, 20, 35, 40], confidence=1)]
+    device.adb.run.return_value = """<hierarchy>
+        <node class="android.widget.Switch" content-desc="自动旋转" package="com.android.settings"
+              enabled="true" checked="false" checkable="true" bounds="[5,20][35,40]"/>
+        </hierarchy>""".encode()
+    result = cli.execute("run", goal=goal)
+    assert result["model_calls"]["vision"] == int(not hit)
+    if hit:
+        assert result["summary"] == "自动旋转已关闭"
+    device.backend.act.assert_not_called()

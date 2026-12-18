@@ -39,6 +39,7 @@ som = false
 is_local = false
 
 [decision]
+local_rules = true # read-only OCR and native switch answers before model calls
 enabled = "auto"
 profile = "" # opt in: laya, jev, decider or decider_flash
 local_fallback_profile = ""

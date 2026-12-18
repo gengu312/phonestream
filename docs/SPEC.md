@@ -101,7 +101,7 @@ flowchart TD
 3. **四级自适应路由器与模型适配层（`router/` & `models/`）**
    - **Tier 0（DeepLink Registry）**：内置可扩展 TOML 协议表（京东、淘宝、拼多多、微信、高德、美团、系统设置等常见入口与搜索模板），命中即 0.2s 直达目标页；支持 `--no-deeplink` 禁用。
    - **Tier 1（Deterministic Fast Path）**：原语调用及明确文字动作（`tap-text("加入购物车")`、读原生文本）直接走 XML / 30ms 本地 OCR，0 VLM 耗时、0 Token。
-   - **Tier 1.5（System One，可选）**：Tier 1 未确定下一步时，用一次 POST /v1/decisions 或 /v1/systemone 发送 model、state、questions。state 含目标、包名、历史摘要及最多 252 个候选，保留 need_vision / scroll_down / back 三项，合计不超过 255 项。一次询问 safety_red、goal_done（noul）与 next_element（choice）。按顺序处理，红灯概率 ≥ 0.70 与本地规则取并集，完成概率 ≥ 0.90 可收敛，置信度 ≥ 0.85 的有效选择仍须经动作护栏。其余、超时或缺配置回落 VLM。支持 score 和 locate，Perplexity 的 locate 仅用纯文本 state，图像另由 images 开关控制。
+   - **Tier 1.5（System One，可选）**：Tier 1 未确定下一步时，先用本地证据处理只读问题。仅在匹配的原生开关唯一或高置信 OCR 完整匹配所问文字时直接完成。配置决策模型后，未命中时用一次 POST /v1/decisions 或 /v1/systemone 发送 model、state、questions。state 含目标、包名、历史摘要及最多 252 个候选和归一化边界框（0–1000），保留 need_vision / scroll_down / back 三项，合计不超过 255 项。一次询问 safety_red、goal_done（noul）与 next_element（choice）。按顺序处理，红灯概率 ≥ 0.70 与本地规则取并集，完成概率 ≥ 0.90 可收敛，置信度 ≥ 0.85 的有效选择仍须经动作护栏。其余、超时或缺配置回落 VLM。支持 score 和 locate，Perplexity 的 locate 仅用纯文本 state，图像另由 images 开关控制。
      - enforce_local 下敏感或未知前台只选本地决策服务或跳过，VLM 的云端例外不延伸到决策层。可选 Laya / Ollaya、OpenJev、TypeSafe Jev、Perplexity Decider v1.3 或兼容网关。默认不发起决策请求。协议参考 [Ollaya](https://github.com/ollaya-dev/ollaya/blob/main/site/docs/api.md) 和 [Perplexity](https://docs.perplexity.ai/docs/decisions/decisions)。
    - **Tier 2 / Tier 3（Fast → Strong VLM Escalation）**：
      - 默认使用当前 Profile 的 `fast` 模型；
@@ -180,6 +180,7 @@ som = false                                         # 原生坐标优先；非�
 is_local = false
 
 [decision]
+local_rules = true
 enabled = "auto"
 profile = "" # opt in: laya, jev, decider or decider_flash
 local_fallback_profile = ""
@@ -239,6 +240,7 @@ pstream resume <session_id> --json
   "extracted_data": { "price": "219", "shop": "美的京东自营官方旗舰店" },
   "steps": 5,
   "elapsed_ms": 9420,
+  "model_calls": { "decision": 0, "vision": 2 },
   "route_breakdown": { "deeplink": 1, "ocr_fast": 2, "decision_fast": 0, "vlm_fast": 2, "vlm_strong": 0 },
   "screenshots": ["/tmp/phonestream/ps_20261217_a1b2c3d4e5f6_final.jpg"],
   "takeover_reason": null

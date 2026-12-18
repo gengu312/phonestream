@@ -25,8 +25,8 @@
 flowchart LR
     IN["目标 / 原语输入"] --> T0["Tier 0: DeepLink / Intent<br/>(router/registry.py)"]
     T0 -->|未命中或 --no-deeplink| T1["Tier 1: OCR / UI Tree<br/>(perception/ocr.py, tree.py)"]
-    T1 -->|需决策且已配置 profile| T15["Tier 1.5 (可选): System One 决策层<br/>([decision], OCR 后 VLM 前)"]
-    T1 -->|未配置 profile 自动跳过| T2["Tier 2: Fast VLM<br/>(models/adapters.py)"]
+    T1 -->|需决策| T15["Tier 1.5 (可选): System One 决策层<br/>([decision], OCR 后 VLM 前)"]
+    T1 -->|禁用决策层| T2["Tier 2: Fast VLM<br/>(models/adapters.py)"]
     T15 -->|未直接决策/需视觉| T2
     T2 -->|连续停滞 >= escalate_after_stalls| T3["Tier 3: Strong VLM<br/>(受 Privacy 策略约束)"]
     T0 & T1 & T15 & T2 & T3 --> GUARD["Guardrail: green / yellow / red<br/>(core/guard.py)"]
@@ -41,7 +41,8 @@ flowchart LR
    - `tree` 返回的节点 `bounds` 会自动从设备物理分辨率缩放到当前帧像素坐标系。
 3. **Tier 1.5（可选）— System One 决策层（`config.toml` `[decision]`）**：
    - 位于 **Tier 1 OCR 之后、Tier 2 VLM 之前**，用于低延迟快速判断（如高置信度红灯拦截 `red_threshold = 0.70`、任务完成 `done_threshold = 0.90`、候选动作直选 `choice_threshold = 0.85`，超时预算 `timeout_ms = 350`）。
-   - 默认 `profile = ""`（`enabled = "auto"`），**未配置时自动跳过**，不影响主链路；用户可按需在 `config.toml` 中启用 `laya`（本地）、`jev`、`decider` 或 `decider_flash` 等 `[decision_profiles.*]`，并遵守本地隐私回退配置。
+   - 默认 `profile = ""`（`enabled = "auto"`），先运行只读本地规则，未配置时跳过决策模型；用户可按需在 `config.toml` 中启用 `laya`（本地）、`jev`、`decider` 或 `decider_flash` 等 `[decision_profiles.*]`，并遵守本地隐私回退配置。
+   - 本地规则仅处理明确的文字存在性或系统开关查询。命中后直接返回带证据来源的结果，未命中仍按原顺序回退。开关状态来自本次 UI 树，不缓存。
 4. **Tier 2 / Tier 3 — VLM 路由与协议适配（`router/policy.py` + `models/adapters.py`）**：
    - `Router` 结合 `StateFingerprinter`（感知哈希 + OCR 词袋摘要）检测是否取得界面进展；连续停滞达到 `escalate_after_stalls`（默认 `2`）或动作重复/模型自报 `uncertain` 时，从 `vlm_fast` 升级至 `vlm_strong`。
    - `Privacy.select()` 在触发敏感包名或敏感目标词且 `sensitive_app_policy = "enforce_local"`（未传 `--allow-cloud-sensitive`）时，强制回退到 `local_fallback_profile`（且校验其确为本地回环地址、非 `3425` 代理端口）。
