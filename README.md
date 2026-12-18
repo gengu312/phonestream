@@ -158,14 +158,14 @@ See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider th
 
 ## Benchmark Results / 真机评测基准表
 
-> Tested on Xiaomi `2605EPN8EC` (`oMLX` local `AutoGLM-Phone-9B-Multilingual-6bit`, coexisting with T3 60fps `scrcpy`). Latency gates (3× visual / ≤3.5 s) are not yet met under local 9B inference alone; legacy `phone-agent` remains untouched.
-> 已在小米 `2605EPN8EC` 真机实测（本地 `oMLX` `AutoGLM-Phone-9B`，与 T3 60fps 投屏 0 冲突共存；本地 9B 单步推理约 8–13 s 尚未达 3.5 s 门槛，旧版 `phone-agent` 保持原样不替换）。详见 [docs/BENCHMARK.md](docs/BENCHMARK.md)。
+> Tested on Xiaomi `2605EPN8EC` (coexisting with T3 60fps `scrcpy`, 0 conflicts). Compares legacy `phone-agent` (local `oMLX` `AutoGLM-Phone-9B`) vs `PhoneStream` (local 9B & optional Magpie cloud `gpt-6.3-astra` on non-sensitive apps; WeChat auto-locks to local). Legacy `phone-agent` remains untouched until explicit user switch.
+> 已在小米 `2605EPN8EC` 真机实测（与 T3 60fps 投屏 0 冲突共存；微信等敏感 App 自动触发 Q4 隐私锁回落本地；旧版 `phone-agent` 保持原样）。详见 [docs/BENCHMARK.md](docs/BENCHMARK.md)。
 
-| Scenario / 场景 | Baseline (`phone-agent`) | `PhoneStream` | Speedup / Status |
-| :--- | :--- | :--- | :--- |
-| 1. System Settings (Bluetooth) / 系统设置蓝牙 | `30.67 s` (median VLM `15.34 s`, 100%) | `12.85 s` (`deeplink: 1`, VLM `11.55 s`, 100%) | **-58.1%** elapsed (`1.33×` visual) |
-| 2. WeChat Chinese Search / 微信中文搜索 | `44.41 s` (median VLM `15.70 s`, 100%) | `39.50 s` (median VLM `10.77 s`, 100%, IME restored) | **-11.1%** elapsed (`1.46×` visual) |
-| 3. E-commerce Search & Price Check / 电商搜词看价 | `43.50 s` (median VLM `14.33 s`, 100%) | `59.51 s` (median VLM `9.24 s`, 3 replans, 100%) | **+36.8%** elapsed (`1.55×` per-step VLM, bottlenecked by Replan) |
+| Scenario / 场景 | Baseline (`phone-agent`) | `PhoneStream` (Local 9B) | `PhoneStream` (Cloud `magpie_cloud`) | Speedup / Result |
+| :--- | :--- | :--- | :--- | :--- |
+| 1. System Settings (Bluetooth) / 系统设置蓝牙 | `30.67 s` (100%) | **`12.85 s`** (`deeplink: 1`, 100%) | **`7.65 s`** (structured JSON, 100%) | Local **-58.1%** / Cloud **-75.1% (4.0×)** |
+| 2. WeChat Chinese Search / 微信中文搜索 | `44.41 s` (100%) | **`18.00 s`** (0 replans, IME restored, 100%) | Auto-locked to local (`18.00 s`, Q4 privacy) | Local **-59.5% (2.47×)** |
+| 3. E-commerce Search & Price / 电商搜词看价 | `43.50 s` (`¥114.95`, 100%) | **`41.54 s`** (`¥114.95`, 100%) | **`24.89 s`** (`¥114.95` JSON, 100%) | Local **-4.5%** / Cloud **-42.8% (2.2×/step)** |
 
 ---
 
@@ -180,3 +180,12 @@ See the [tool list](skills/phonestream/SKILL.md). Keep MCP local and consider th
 - [docs/SPEC.md](docs/SPEC.md) — Product specification, privacy policy, and milestones.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Module architecture, Tier 0–3 routing (including Tier 1.5), model adapters, and V2 extension points.
 - [skills/phonestream/SKILL.md](skills/phonestream/SKILL.md) — Concise skill contract for AI agents invoking `pstream` or MCP.
+
+## Acknowledgements & Third-Party Notices / 致谢与第三方协议
+
+PhoneStream builds on and interoperates with several outstanding open-source projects and protocols, including **scrcpy** (Genymobile), **Open-AutoGLM** (Zhipu AI), **RapidOCR**, **PyAV**, **Ollaya**, and **Qwen-VL / MAI-UI**.
+
+PhoneStream 的实现与生态互通受益于上述优秀开源项目与协议（如 `scrcpy`、`Open-AutoGLM`、`RapidOCR`、`PyAV`、`Ollaya` 等），在此向各位维护者致谢。
+
+- Full dependency licenses, on-demand component notices, and clean-room compatibility details: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
+- Project licenses / 本项目协议：[GNU AGPL-3.0 (LICENSE)](LICENSE) · [Commercial Dual License (COMMERCIAL-LICENSE.md)](COMMERCIAL-LICENSE.md)

@@ -18,8 +18,9 @@ def annotate(image, items, size):
         box = [round(x * image.size[i % 2] / size[i % 2]) for i, x in enumerate(item["bounds"])]
         draw.rectangle(box, outline="red", width=2)
         x, y = box[:2]
-        draw.rectangle((x, y, x + 22, y + 14), fill="red")
-        draw.text((x, y), str(index), fill="white")
+        tag_y = y - 13 if y >= 13 else y
+        draw.rectangle((x, tag_y, x + 22, tag_y + 13), fill="red")
+        draw.text((x + 1, tag_y), str(index), fill="white")
         marks[index] = tuple(center(item["bounds"]))
     return marks
 
@@ -33,9 +34,9 @@ def instruction(adapter, coordinates, som):
             '操作只能是 do(action="Tap", element=[x,y])、do(action="Swipe", start=[x,y], end=[x,y])、'
             'do(action="Type", text="文字")、do(action="Launch", app="应用名")、do(action="Back")、'
             'do(action="Home")、do(action="Wait")。敏感操作必须 do(action="Take_over")。'
-            '任务已完成时使用 finish(message="屏幕上的结果")。'
+            '任务已完成时使用 finish(message="简明结果")。思考与回复务必简短，1–2句直给结论，不列冗长清单。'
         )
-    fmt = 'Use JSON {"action":"tap","x":123,"y":42}, swipe with start/end arrays, type with text, back, home, wait, takeover, or finish with text and data object. '
+    fmt = 'Use JSON {"action":"tap","x":123,"y":42}, swipe with start/end arrays, type with text, back, home, wait, takeover, or finish with concise text (1-2 sentences) and data object. '
     if adapter == "qwen_vl":
         fmt = 'Use <tool_call>{"name":"mobile_use","arguments":{"action":"click","coordinate":[123,42]}}</tool_call> or type with text, swipe with start_coordinate/end_coordinate, terminate with text. '
     return (

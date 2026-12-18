@@ -138,6 +138,7 @@ class FrameDiffWatcher:
         changed = False
         stable = 0
         start = time.monotonic()
+        needed = 4 if after_action else 2
         while time.monotonic() < end:
             time.sleep(0.05)
             frame = stream.frame()
@@ -147,7 +148,10 @@ class FrameDiffWatcher:
                 stable = 0
             else:
                 stable += 1
-            if stable >= 2 and (changed or not after_action or time.monotonic() - start >= 0.35):
+            elapsed = time.monotonic() - start
+            if stable >= needed and (
+                not after_action or (elapsed >= 0.85 and (changed or elapsed >= 0.95))
+            ):
                 return frame, True
             previous = current
         return frame, False

@@ -16,6 +16,12 @@ class State:
             return common / max(len(self.words), len(other.words)) < 0.8
         return bool(self.words or other.words) or (self.phash ^ other.phash).bit_count() >= 7
 
+    def drifted(self, other):
+        common = len(self.words & other.words)
+        if self.words and other.words:
+            return common / max(len(self.words), len(other.words)) < 0.5
+        return bool(self.words or other.words) or (self.phash ^ other.phash).bit_count() > 16
+
 
 class StateEncoder(Protocol):
     def encode(self, image, items) -> State: ...

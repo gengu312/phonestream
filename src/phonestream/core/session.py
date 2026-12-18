@@ -62,6 +62,7 @@ class Session:
         self.timings = []
         self.image = None
         self.pending = None
+        self._cached_obs = None
         if previous:
             self.history = previous["history"]
             self.counts.update(previous["counts"])
@@ -90,6 +91,7 @@ class Session:
                 self.resolved = False
                 self.history = []
                 self.pending = None
+                self._cached_obs = None
                 self.router = Router()
                 raise Replan
             if event.kind == "TakeoverResolved":
@@ -205,7 +207,11 @@ class Session:
     async def step(self):
         start = time.monotonic()
         self.control()
-        package, image, items, before = await self.observe()
+        if self._cached_obs is not None:
+            package, image, items, before = self._cached_obs
+            self._cached_obs = None
+        else:
+            package, image, items, before = await self.observe()
         self.control()
         if classify({"kind": "observe"}, items, "" if self.resolved else self.goal) == "red":
             self.pending = None
@@ -242,16 +248,22 @@ class Session:
             current, fresh, labels, state = await self.observe()
             if classify({"kind": "observe"}, labels) == "red":
                 return self.finish("paused_takeover", "Sensitive screen changed during planning")
-            target_changed = action.get("kind") == "tap" and [
-                i["bounds"] for i in items if i["text"] == action.get("label")
-            ] != [i["bounds"] for i in labels if i["text"] == action.get("label")]
+            target_changed = False
+            if action.get("kind") == "tap" and action.get("label"):
+                old_boxes = [i["bounds"] for i in items if i["text"] == action["label"]]
+                new_boxes = [i["bounds"] for i in labels if i["text"] == action["label"]]
+                target_changed = len(old_boxes) != len(new_boxes) or any(
+                    abs(a - b) > 16
+                    for ob, nb in zip(old_boxes, new_boxes)
+                    for a, b in zip(ob, nb)
+                )
             if (
                 current != package
                 or fresh.size != image.size
-                or before.progressed(state)
+                or before.drifted(state)
                 or target_changed
-                or (before.phash ^ state.phash).bit_count() > 12
             ):
+                self._cached_obs = (current, fresh, labels, state)
                 raise Replan
             image, items = fresh, labels
         self.control()
@@ -278,9 +290,10 @@ class Session:
         if idle:
             self.bus.publish("IdleDetected")
         self.control()
-        _, _, next_items, after = await self.observe()
+        next_pkg, next_img, next_items, after = await self.observe()
         if classify({"kind": "observe"}, next_items) == "red":
             return self.finish("paused_takeover", "Sensitive screen after action")
+        self._cached_obs = (next_pkg, next_img, next_items, after)
         self.router.update(before, action, after)
         self.timings.append(dict(route=route, ms=round((time.monotonic() - start) * 1000)))
         if self.hook:

@@ -185,13 +185,22 @@ def test_interrupt_cancels_prediction(rig):
 
 def test_fingerprint_avoids_carousel():
     encoder = StateFingerprinter()
-    items = [dict(text="商品列表", bounds=[1, 20, 90, 40])]
+    items = [dict(text="商品列表", bounds=[1, 20, 90, 40]), dict(text="搜索", bounds=[1, 50, 90, 70])]
     a = encoder.encode(Image.new("RGB", (100, 200), "black"), items)
     b = encoder.encode(Image.new("RGB", (100, 200), "white"), items)
     assert not a.progressed(b)
-    assert a.progressed(
-        encoder.encode(Image.new("RGB", (100, 200)), [dict(text="购物车", bounds=[1, 20, 90, 40])])
+    assert not a.drifted(b)
+    # Minor banner/placeholder jitter should not be treated as page drift
+    c = encoder.encode(
+        Image.new("RGB", (100, 200), "white"),
+        [*items, dict(text="今日热搜", bounds=[1, 80, 90, 100])],
     )
+    assert not a.drifted(c)
+    navigated = encoder.encode(
+        Image.new("RGB", (100, 200)), [dict(text="购物车", bounds=[1, 20, 90, 40])]
+    )
+    assert a.progressed(navigated)
+    assert a.drifted(navigated)
 
 
 def test_links_and_goal_red():
